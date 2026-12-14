@@ -1,6 +1,12 @@
-# RV CutPaint 3D 0.2
+# RV PaintCut 3D 0.3
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
+
+## Versão 0.3
+
+A janela, a abertura e o ícone usam a marca RV PaintCut 3D. Pressione **F1** para ver os exemplos de pintura, contornos, corte e navegação. A aba **Camadas** controla a ordem e a visibilidade. **Marcas** permite transferir ou excluir um desenho e refinar a malha. **Grupos** guarda uma seleção para reutilização. Os desenhos ativos são preservados ao repetir um clique na ferramenta ou cancelar a mudança de modo.
+
+O desktop continua funcionando localmente. O diretório `kernel` contém uma primeira função geométrica em Rust compilável para WebAssembly, ainda fora do caminho de produção. Veja [testes e limites](TESTES.md) e [processo de revisão](AGENTS.md).
 
 ## Abrir
 
@@ -22,7 +28,7 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 **Para pintar só a faixa projetada**, use **Plano** e **Entre duas linhas**. Trace a primeira linha aberta e pressione Enter. Repita na outra borda. O programa liga as extremidades e aplica a cor. O plano fica paralelo à vista do primeiro clique, com distância em milímetros ao centro do modelo. O botão direito continua girando a câmera. O preenchimento usa a direção original de projeção. Desative Atravessar para proteger as faces ocultas. Para uma forma vazada, use Dois contornos no plano e desenhe um limite dentro do outro.
 
-**Para guardar uma seleção**, use uma camada vazia e desenhe nela. Em Grupos de faces, clique em Salvar e dê um nome ao conjunto. Salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Aplique o grupo em outra camada com a operação desejada. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
+**Para guardar uma seleção**, use uma camada vazia e desenhe nela. Na aba Grupos, clique em Salvar e dê um nome ao conjunto. Salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Aplique o grupo em outra camada com a operação desejada. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
 
 ## Primeira pintura
 
@@ -36,11 +42,11 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 ## Separar o meio
 
-Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda para a direita passando pelos dois limites da peça. Conclua com Enter. Faça outra linha de fora a fora. As pontas são conectadas pelo menor percurso. **Cortar e salvar STL** gera um ZIP com o recorte e o restante alinhados. Um STL pode conter vários corpos.
+Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda para a direita passando pelos dois limites da peça. Conclua com Enter. Faça outra linha de fora a fora. As pontas são conectadas pelo menor percurso. **Exportar peças (.zip)** gera um ZIP com o recorte e o restante alinhados. Um STL pode conter vários corpos.
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.2
+## Limites da versão 0.3
 
 - Ao concluir, as curvas viram máscaras de faces. Os nós vetoriais e os traçados temporários de corte não ficam no projeto. Os grupos guardam faces, sem pesos por vértice.
 - O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. Não se aplica ao pincel nem ao Snap. Desfazer reverte a pintura e esse refinamento juntos.

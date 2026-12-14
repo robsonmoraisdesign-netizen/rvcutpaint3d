@@ -1,10 +1,10 @@
-"""RV CutPaint 3D. Execute com Python 3.12."""
+"""RV PaintCut 3D. Execute com Python 3.12."""
 
 import sys, traceback, math
 from pathlib import Path
 import numpy as np
 import manifold3d as md
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QColor, QShortcut, QKeySequence, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QGridLayout,
     QScrollArea,
+    QTabWidget,
 )
 from core import Model, Layer, Mark, split
 from formats import read, write3mf, write_parts
@@ -50,31 +51,9 @@ HELP = [
     "Clique para expandir a seleção até o limite angular entre faces.",
     "Pinte uma borda fechada com o pincel nesta camada. Clique dentro para preencher até a borda.",
 ]
-STYLE = """
-QWidget {background:#191e28;color:#ebeff6;font:10pt 'Segoe UI';}
-QLabel {background:transparent;}
-QLabel#title {font-size:16pt;font-weight:700;color:#68e6c6}
-QLabel#section {font-size:9pt;font-weight:600;color:#a1b1c7;padding-top:8px;}
-QLabel#hint {color:#b6c7da;font-size:9pt;}
-QPushButton,QSpinBox,QComboBox {background:#282f3c;border:1px solid #3b4453;padding:7px;border-radius:6px;}
-QPushButton:hover {background:#354150}
-QPushButton:checked {background:#19413d;color:#74f7d5;border-color:#328572;}
-QPushButton:disabled {color:#637080;}
-QPushButton#primary {background:#68e6c6;color:#0e2d28;font-weight:bold;}
-QListWidget {background:#141922;border:1px solid #323d4d;border-radius:6px;outline:none;}
-QListWidget::item {padding:6px;}
-QListWidget::item:selected {background:#264a4b;color:#bbfff0}
-QScrollArea {border:0}
-QToolTip {color:white;background:#263142}
-"""
-
-
-def button(layout, text, callback, style=""):
-    b = QPushButton(text)
-    b.clicked.connect(lambda _: callback())
-    b.setObjectName(style)
-    layout.addWidget(b)
-    return b
+from visual import STYLE, app_icon, render_svg, splash, button
+from icons import icon as tool_icon
+from ajuda import show_help
 
 
 def row(layout):
@@ -134,7 +113,8 @@ def demo():
         m.refine()
     z = m.p[m.f, 2].mean(axis=1)
     m.base[(z < 2) | (z > 56)] = 3
-    m.base[(z > 13) & (z < 30)] = 1
+    m.colors = ["#E8E4F6", "#18CFA8", "#FF814F", "#343149", "#B196FF", "#753CE6"]
+    m.base[(z > 13) & (z < 30)] = 5
     m.base[(z > 30) & (z < 36)] = 4
     return m
 
@@ -142,20 +122,33 @@ def demo():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV CutPaint 3D   •   0.2")
-        self.resize(1310, 845)
+        self.setWindowTitle("RV PaintCut 3D   •   0.3")
+        area = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
+        self.setWindowIcon(app_icon())
         self.busy = False
         self.dirty = False
         self.undo = []
         self.redo = []
         center = QWidget()
+        center.setObjectName("center")
         self.setCentralWidget(center)
         outer = QVBoxLayout(center)
         outer.setContentsMargins(14, 10, 14, 8)
         top = row(outer)
-        label(top, "RV CutPaint 3D", "title")
+        logo = QLabel()
+        logo.setAccessibleName("RV PaintCut 3D")
+        logo.setPixmap(render_svg("logo.svg", 440, 84))
+        logo.setScaledContents(True)
+        logo.setFixedSize(220, 42)
+        top.addWidget(logo)
+        top.addSpacing(12)
         self.filename = label(top, "Vaso de demonstração", "hint")
+        self.filename.setTextFormat(Qt.PlainText)
+        self.filename.setWordWrap(False)
+        self.filename.setMinimumWidth(40)
         top.addStretch()
+        button(top, "Ajuda", lambda: show_help(self))
         self.ub = button(top, "Desfazer", self.back)
         self.rb = button(top, "Refazer", lambda: self.restore(self.redo, self.undo))
         button(top, "Abrir", self.open)
@@ -163,25 +156,44 @@ class Window(QMainWindow):
         button(top, "Exportar 3MF", self.export, "primary")
         main = row(outer)
         left = QWidget()
-        left.setFixedWidth(160)
-        main.addWidget(left)
+        sidebar = QScrollArea()
+        sidebar.setFixedWidth(190)
+        sidebar.setWidgetResizable(True)
+        sidebar.setWidget(left)
+        main.addWidget(sidebar)
         l = QVBoxLayout(left)
         l.setContentsMargins(0, 2, 9, 2)
         label(l, "FERRAMENTAS")
         self.tools = []
         for i, t in enumerate(TOOLS):
-            b = button(l, t, lambda i=i: self.choose(i))
+            b = button(l, t, lambda i=i: self.choose(i), "tool")
+            key = (
+                "brush",
+                "pen",
+                "bezier",
+                "lasso",
+                "ellipse",
+                "rect",
+                "fill",
+                "interior",
+            )[i]
+            b.setIcon(tool_icon(key, "#D7C2FF", 22))
+            b.setIconSize(QSize(22, 22))
+            b.setToolTip(HELP[i])
+            b.setAccessibleDescription(HELP[i])
             b.setCheckable(True)
             self.tools.append(b)
+        self.size_label = label(l, "DIÂMETRO")
         self.spin = QSpinBox()
         self.spin.setRange(1, 180)
         self.spin.setValue(30)
         l.addWidget(self.spin)
         self.hint = label(l, "", "hint")
+        self.hint.setMaximumWidth(158)
         l.addStretch()
-        self.apply_btn = button(l, "Pintar  ↵", lambda: self.v.finish(), "primary")
-        button(l, "Voltar um ponto", lambda: self.v.undo_point())
-        button(l, "Cancelar  Esc", lambda: self.v.cancel())
+        self.apply_btn = button(l, "Concluir", lambda: self.v.finish(), "primary")
+        self.point_back = button(l, "Voltar um ponto", lambda: self.v.undo_point())
+        self.escape = button(l, "Cancelar", lambda: self.v.cancel())
         middle = QVBoxLayout()
         main.addLayout(middle, 1)
         views = row(middle)
@@ -214,6 +226,13 @@ class Window(QMainWindow):
             controls, ["Um contorno", "Entre duas linhas", "Dois contornos"]
         )
         self.reverse = QCheckBox("Inverter")
+        self.reverse.setAccessibleName("Inverter o próximo desenho, incluindo o verso")
+        for choice, title in ((self.space, "Projeção"), (self.contours, "Contornos")):
+            choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            choice.setMinimumContentsLength(8)
+            choice.setAccessibleName(title)
+        self.distance.setMinimumWidth(94)
+        self.distance.setAccessibleName("Distância do plano em milímetros")
         controls.addWidget(self.reverse)
         self.reverse.setToolTip(
             "Usar todas as faces fora do desenho, inclusive no verso"
@@ -223,6 +242,8 @@ class Window(QMainWindow):
         self.distance.valueChanged.connect(self.settings)
         self.contours.currentIndexChanged.connect(self.settings)
         middle.addWidget(self.options)
+        self.step = label(middle, "", "step")
+        self.step.setAlignment(Qt.AlignCenter)
         middle.addWidget(self.v, 1)
         self.tip = label(
             middle,
@@ -231,7 +252,7 @@ class Window(QMainWindow):
         )
         self.tip.setAlignment(Qt.AlignCenter)
         right = QScrollArea()
-        right.setFixedWidth(299)
+        right.setFixedWidth(324)
         main.addWidget(right)
         panel = QWidget()
         right.setWidget(panel)
@@ -246,16 +267,31 @@ class Window(QMainWindow):
         r.addWidget(self.paintpanel)
         p = QVBoxLayout(self.paintpanel)
         p.setContentsMargins(0, 0, 0, 0)
-        label(p, "FILAMENTOS")
+        self.filaments = label(p, "FILAMENTOS")
+        self.filaments.setToolTip("Clique em uma cor para recolorir a camada inteira.")
         self.palette = QGridLayout()
         p.addLayout(self.palette)
         cr = row(p)
         button(cr, "Editar cor", self.tint)
-        button(cr, "+ Filamento", lambda: self.tint(True))
+        button(cr, "Filamento", lambda: self.tint(True))
+        self.tabs = QTabWidget()
+        p.addWidget(self.tabs)
+        layers_tab = QWidget()
+        groups_tab = QWidget()
+        marks_tab = QWidget()
+        for widget, title in [
+            (layers_tab, "Camadas"),
+            (marks_tab, "Marcas"),
+            (groups_tab, "Grupos"),
+        ]:
+            self.tabs.addTab(widget, title)
+        p = QVBoxLayout(layers_tab)
+        p.setContentsMargins(0, 6, 0, 0)
         lr = row(p)
         label(lr, "CAMADAS")
-        button(lr, "+ Nova", self.add)
+        button(lr, "Nova", self.add)
         self.layers = QListWidget()
+        self.layers.setAccessibleName("Camadas em ordem de sobreposição")
         self.layers.setMinimumHeight(82)
         self.layers.setMaximumHeight(165)
         p.addWidget(self.layers)
@@ -282,22 +318,36 @@ class Window(QMainWindow):
         self.through = QCheckBox("Atravessar o modelo")
         p.addWidget(self.through)
         self.through.toggled.connect(lambda v: setattr(self.v, "through", v))
+        button(p, "Inverter máscara da camada", self.flip_layer)
+        p.addStretch()
+        p = QVBoxLayout(marks_tab)
+        p.setContentsMargins(0, 6, 0, 0)
         self.count = label(p, "MARCAÇÕES")
         self.marks = QListWidget()
+        self.marks.setAccessibleName("Marcações da camada ativa")
         self.marks.setMinimumHeight(70)
         self.marks.setMaximumHeight(150)
         p.addWidget(self.marks)
         mr = row(p)
         button(mr, "Mover para…", self.transfer)
         button(mr, "Remover", lambda: self.transfer(True))
-        label(p, "GRUPOS DE FACES")
-        self.groups = combo(p, [])
-        g = row(p)
-        button(g, "Salvar", self.save_group)
-        button(g, "Aplicar", self.apply_group)
-        button(g, "Excluir", self.delete_group)
-        button(p, "Inverter máscara da camada", self.flip_layer)
         button(p, "Refinar malha ×4", self.refine)
+        p.addStretch()
+        p = QVBoxLayout(groups_tab)
+        p.setContentsMargins(0, 6, 0, 0)
+        label(p, "GRUPOS DE FACES")
+        label(
+            p,
+            "Guarde a máscara da camada e aplique em outra cor. Salve o projeto para manter os grupos.",
+            "hint",
+        )
+        self.groups = combo(p, [])
+        self.groups.setAccessibleName("Grupos de faces")
+        g = row(p)
+        button(g, "Salvar grupo", self.save_group)
+        button(g, "Aplicar", self.apply_group)
+        button(g, "Excluir grupo", self.delete_group)
+        p.addStretch()
         self.cutpanel = QWidget()
         r.addWidget(self.cutpanel)
         c = QVBoxLayout(self.cutpanel)
@@ -317,7 +367,7 @@ class Window(QMainWindow):
         cr = row(c)
         button(cr, "Voltar", self.v.undo_point)
         button(cr, "Limpar", self.v.clear)
-        self.run = button(c, "Cortar e salvar STL", self.slice, "primary")
+        self.run = button(c, "Exportar peças (.zip)", self.slice, "primary")
         label(
             c,
             "O corte atravessa todo o sólido. As peças saem alinhadas em um ZIP. A pintura permanece no projeto.",
@@ -331,6 +381,7 @@ class Window(QMainWindow):
         self.v.selected.connect(self.mark)
         self.spin.valueChanged.connect(lambda n: setattr(self.v, "brush", n))
         for key, fn in [
+            ("F1", lambda: show_help(self)),
             ("Ctrl+Z", self.back),
             ("Ctrl+Y", lambda: self.restore(self.redo, self.undo)),
             ("Ctrl+O", self.open),
@@ -349,9 +400,11 @@ class Window(QMainWindow):
         self.undo = []
         self.redo = []
         self.dirty = False
-        self.filename.setText(name[:44])
+        self.filename.setText(name[:23] + ("…" if len(name) > 23 else ""))
+        self.filename.setToolTip(name)
         self.v.load(m)
-        self.mode(False)
+        self.mode(False, force=True)
+        self.tabs.setCurrentIndex(0)
         self.refresh()
         if m.warning:
             QMessageBox.warning(self, "Importação parcial", m.warning)
@@ -364,7 +417,7 @@ class Window(QMainWindow):
         pen = v.tool in (1, 2)
         self.space.setEnabled(pen and not v.nodes and not v.pending)
         self.space.setVisible(pen)
-        v.snap = pen and self.space.currentIndex() == 1
+        v.snap = v.cut < 0 and pen and self.space.currentIndex() == 1
         v.multiple = self.contours.currentIndex() if 1 <= v.tool <= 5 else 0
         v.offset = self.distance.value()
         self.options.setVisible(v.cut < 0 and v.tool <= 5)
@@ -379,14 +432,52 @@ class Window(QMainWindow):
         )
         self.through.setEnabled(not v.snap and v.tool <= 5)
         self.reverse.setEnabled(v.tool <= 5)
-        self.apply_btn.setEnabled(v.tool in (1, 2))
+        self.size_label.setVisible(v.tool in (0, 6))
+        self.size_label.setText("DIÂMETRO" if v.tool == 0 else "ÂNGULO MÁXIMO")
+        self.spin.setAccessibleName(self.size_label.text())
+        self.apply_btn.setVisible(pen)
+        self.apply_btn.setEnabled(len(v.nodes) >= (3 if v.closed() else 2))
+        self.escape.setEnabled(bool(v.nodes or v.pending))
+        self.point_back.setEnabled(bool(v.nodes or v.pending or v.paths))
+        if hasattr(self, "undo"):
+            self.ub.setEnabled(bool(self.undo or v.nodes or v.paths or v.pending))
+        if v.cut >= 0:
+            text = (
+                "Desenhe o primeiro limite"
+                if not v.paths
+                else "Desenhe o segundo limite"
+            )
+            if len(v.paths) == 2:
+                text = "Pronto para exportar as peças"
+            elif len(v.paths) == 1 and v.cut == 1:
+                text = "Primeiro contorno pronto · Segundo opcional"
+            self.step.setText("Corte   /   " + text)
+        elif v.multi:
+            self.step.setText(
+                "2 de 2   /   Conclua o segundo limite para pintar a faixa"
+                if v.pending
+                else "1 de 2   /   Desenhe o primeiro limite"
+            )
+        else:
+            self.step.setText(
+                "Na superfície   /   Gire com o botão direito"
+                if v.snap
+                else "Plano   /   Projeção pela vista do primeiro clique"
+            )
+        self.step.setVisible(v.cut >= 0 or bool(v.multi) or pen)
         if v.cut >= 0:
             self.apply_btn.setText("Concluir ↵")
         elif v.multi and not v.pending:
-            self.apply_btn.setText("Próximo ↵")
+            self.apply_btn.setText("Concluir 1º ↵")
         else:
-            self.apply_btn.setText("Pintar ↵")
-        if v.cut < 0 and v.multi == 1:
+            self.apply_btn.setText("Pintar faixa ↵" if v.multi else "Pintar ↵")
+        if v.cut >= 0:
+            self.hint.setText(
+                "Desenhe de fora a fora. Enter conclui a linha."
+                if v.cut == 0
+                else "Feche o limite para definir o recorte."
+            )
+        elif v.multi == 1:
             self.hint.setText(
                 "Faça duas linhas abertas. Enter conclui cada linha. A faixa recebe a cor."
             )
@@ -403,11 +494,26 @@ class Window(QMainWindow):
         else:
             self.hint.setText(HELP[v.tool])
 
-    def choose(self, i):
-        if self.v.tool != i and self.v.cut < 0:
-            self.v.pending = []
+    def drawing(self):
+        return bool(self.v.nodes or self.v.pending or self.v.paths)
+
+    def choose(self, i, force=False):
+        if not force and i == self.v.tool:
+            self.tools[i].setChecked(True)
+            return
+        if (
+            not force
+            and (self.v.nodes or self.v.pending)
+            and not self.ask("Trocar de ferramenta e descartar o traçado em andamento?")
+        ):
+            self.tools[i].setChecked(False)
+            return
+        self.v.pending = []
         self.v.reset()
         self.v.tool = i
+        self.contours.model().item(1).setEnabled(i not in (4, 5))
+        if i in (4, 5) and self.contours.currentIndex() == 1:
+            self.contours.setCurrentIndex(0)
         self.hint.setText(HELP[i])
         for j, b in enumerate(self.tools):
             b.setChecked(i == j)
@@ -416,7 +522,28 @@ class Window(QMainWindow):
         self.settings()
         self.v.update()
 
-    def mode(self, cut):
+    def mode(self, cut, force=False):
+        desired = self.kind.currentIndex() if cut else -1
+        if not force and (
+            self.v.cut == desired
+            or (
+                self.drawing()
+                and not self.ask(
+                    "Trocar de modo e descartar os contornos em andamento?"
+                )
+            )
+        ):
+            self.paint.setChecked(self.v.cut < 0)
+            self.cut.setChecked(self.v.cut >= 0)
+            if self.v.cut >= 0:
+                with QSignalBlocker(self.kind):
+                    self.kind.setCurrentIndex(self.v.cut)
+            return
+        self.note(
+            "A vista fica fixa após iniciar o corte."
+            if cut
+            else "Direito gira   •   Roda aproxima   •   Botão central desloca"
+        )
         self.paint.setChecked(not cut)
         self.cut.setChecked(cut)
         self.paintpanel.setVisible(not cut)
@@ -432,13 +559,13 @@ class Window(QMainWindow):
         )
         for j, b in enumerate(self.tools):
             b.setEnabled(not cut or (1 <= j <= 5 and (self.v.cut != 0 or j <= 3)))
-        self.choose(1 if cut else 0)
+        self.choose(1 if cut else 0, force=True)
 
     def cutstatus(self):
         self.settings()
         n = len(self.v.paths)
         self.npaths.setText(f"{n} de 2 contornos")
-        self.run.setEnabled(n >= (1 if self.v.cut == 1 else 2))
+        self.run.setEnabled(not self.v.nodes and n >= (1 if self.v.cut == 1 else 2))
 
     def slice(self):
         path = QFileDialog.getSaveFileName(
@@ -511,16 +638,20 @@ class Window(QMainWindow):
         self.busy = False
         self.detail()
         self.v.recolor()
-        self.ub.setEnabled(bool(self.undo))
+        self.ub.setEnabled(bool(self.undo or self.drawing()))
         self.rb.setEnabled(bool(self.redo))
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + " mm    •    RV CutPaint 3D  0.2"
+            + " mm    •    RV PaintCut 3D  0.3"
         )
 
     def detail(self):
         self.v.feedback = QColor(self.m.colors[self.layer.slot])
+        self.palette.setVerticalSpacing(4)
+        self.filaments.setText(
+            f"FILAMENTOS   /   {self.layer.slot + 1:02}   {self.v.feedback.name().upper()}"
+        )
         name = self.groups.currentText()
         self.groups.clear()
         self.groups.addItems(list(self.m.groups))
@@ -532,14 +663,23 @@ class Window(QMainWindow):
             widget.deleteLater()
         for i, color in enumerate(self.m.colors):
             b = QPushButton(str(i + 1))
-            b.setFixedSize(36, 36)
+            b.setFixedSize(34, 34)
+            b.setToolTip(f"Aplicar filamento {i + 1} à camada inteira • {color}")
+            b.setAccessibleName(f"Filamento {i + 1} {color}")
+            b.setCursor(Qt.PointingHandCursor)
             border = "2px solid white" if self.layer.slot == i else "1px solid #475569"
-            fg = "#141b26" if QColor(color).lightness() > 140 else "white"
+            rgb = QColor(color).getRgbF()[:3]
+            lum = sum(
+                w * (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4)
+                for x, w in zip(rgb, (0.2126, 0.7152, 0.0722))
+            )
+            fg = "#090712" if lum > 0.18 else "white"
             b.setStyleSheet(
-                f"background:{color};border:{border};border-radius:18px;color:{fg};padding:0;"
+                f"QPushButton {{ background:{color};border:{border};border-radius:17px;color:{fg};padding:0;font-weight:bold; }} QPushButton:hover,QPushButton:focus {{border:3px solid white;}}"
             )
             b.clicked.connect(lambda _, j=i: self.slot(j))
             self.palette.addWidget(b, i // 6, i % 6)
+        self.palette.setRowMinimumHeight(0, 36)
         self.marks.clear()
         for j, m in enumerate(self.layer.marks):
             self.marks.addItem(
@@ -733,7 +873,7 @@ class Window(QMainWindow):
             self.refresh()
 
     def ask(self, text):
-        return QMessageBox.question(self, "RV CutPaint 3D", text) == QMessageBox.Yes
+        return QMessageBox.question(self, "RV PaintCut 3D", text) == QMessageBox.Yes
 
     def open(self):
         path = QFileDialog.getOpenFileName(
@@ -742,7 +882,10 @@ class Window(QMainWindow):
             "",
             "Modelo ou projeto (*.stl *.obj *.3mf *.rvp)",
         )[0]
-        if path and (not self.dirty or self.ask("Descartar alterações não salvas?")):
+        if path and (
+            not (self.dirty or self.drawing())
+            or self.ask("Descartar alterações e traçados não salvos?")
+        ):
 
             def choose(labels):
                 opts = ["Todos os objetos"] + labels
@@ -762,7 +905,7 @@ class Window(QMainWindow):
 
     def save(self):
         path = QFileDialog.getSaveFileName(
-            self, "Salvar projeto", "Projeto.rvp", "RV CutPaint (*.rvp)"
+            self, "Salvar projeto", "Projeto.rvp", "RV PaintCut (*.rvp)"
         )[0]
         if path:
             self.m.save(path)
@@ -778,7 +921,9 @@ class Window(QMainWindow):
             self.note("3MF exportado. Confira os filamentos no fatiador.")
 
     def closeEvent(self, event):
-        if self.dirty and not self.ask("Fechar sem salvar as alterações?"):
+        if (self.dirty or self.v.nodes or self.v.pending) and not self.ask(
+            "Fechar sem salvar as alterações?"
+        ):
             event.ignore()
         else:
             self.v.w.Finalize()
@@ -786,20 +931,30 @@ class Window(QMainWindow):
 
 
 def run():
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RV.PaintCut.3D")
     app = QApplication(sys.argv)
+    app.setApplicationName("RV PaintCut 3D")
+    app.setWindowIcon(app_icon())
+    start = splash()
+    start.show()
+    app.processEvents()
     app.setStyleSheet(STYLE)
 
     def report(kind, error, tb):
         traceback.print_exception(kind, error, tb)
         QMessageBox.warning(
             None,
-            "RV CutPaint 3D",
+            "RV PaintCut 3D",
             str(error) or "Não foi possível concluir a operação.",
         )
 
     sys.excepthook = report
     window = Window()
     window.show()
+    start.finish(window)
     sys.exit(app.exec())
 
 

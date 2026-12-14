@@ -506,7 +506,11 @@ class View(QWidget):
             self.nodes.append(n)
             self.drag = ("edit", n, 1) if self.tool == 2 else None
             self.notice.emit(
-                "Clique no início ou pressione Enter para pintar."
+                "Enter conclui este limite de corte."
+                if self.cut >= 0
+                else "Enter conclui o primeiro limite."
+                if self.multi and not self.pending
+                else "Clique no início ou pressione Enter para pintar."
                 if self.closed()
                 else "Pressione Enter para concluir a linha."
             )

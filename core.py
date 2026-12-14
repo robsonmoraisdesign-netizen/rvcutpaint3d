@@ -1,6 +1,7 @@
 """Geometria em milímetros, índices 32 bits, máscaras independentes da câmera."""
 
-import json
+import json, re
+from safeio import atomic_file
 from dataclasses import dataclass, field
 import numpy as np
 import manifold3d as md
@@ -134,20 +135,68 @@ class Model:
         arrays["group_names"] = json.dumps(list(self.groups))
         for i, ids in enumerate(self.groups.values()):
             arrays[f"group_{i}"] = ids
-        with open(path, "wb") as out:
+        with atomic_file(path) as out:
             np.savez_compressed(out, meta=json.dumps([self.colors, layers]), **arrays)
 
     @staticmethod
     def load(path):
         with np.load(path, allow_pickle=False) as z:
             colors, layers = json.loads(str(z["meta"]))
-            m = Model(z["p"], z["f"], z["base"], colors)
+            if (
+                not isinstance(colors, list)
+                or not 1 <= len(colors) <= 15
+                or any(
+                    not isinstance(c, str) or not re.fullmatch("#[0-9a-fA-F]{6}", c)
+                    for c in colors
+                )
+            ):
+                raise ValueError("Paleta inválida.")
+            p, f, base = z["p"], z["f"], z["base"]
+            if (
+                p.ndim != 2
+                or p.shape[1] != 3
+                or p.dtype.kind not in "fiu"
+                or f.ndim != 2
+                or f.shape[1] != 3
+                or f.dtype.kind not in "iu"
+                or not len(f)
+                or f.max() >= len(p)
+                or f.min() < 0
+                or base.shape != (len(f),)
+                or base.dtype.kind not in "iu"
+                or base.max() >= len(colors)
+                or base.min() < 0
+            ):
+                raise ValueError("Dados de malha ou filamentos inválidos.")
+            m = Model(p, f, base, colors)
             m.layers = [
                 Layer(n, s, v, [Mark(t, o, z[k]) for t, o, k in ms])
                 for n, s, v, ms in layers
             ]
-            if not m.layers or any(not 0 <= l.slot < len(colors) for l in m.layers):
+            if not m.layers or any(
+                type(l.slot) != int or not 0 <= l.slot < len(colors) for l in m.layers
+            ):
                 raise ValueError("Projeto inválido")
+            for layer in m.layers:
+                if (
+                    not isinstance(layer.name, str)
+                    or type(layer.slot) != int
+                    or type(layer.visible) != bool
+                ):
+                    raise ValueError("Camada inválida.")
+                for mark in layer.marks:
+                    ids = mark.ids
+                    if (
+                        type(mark.op) != int
+                        or mark.op not in (0, 1, 2)
+                        or not isinstance(mark.name, str)
+                        or ids.ndim != 1
+                        or ids.dtype.kind not in "iu"
+                        or np.any(ids < 0)
+                        or np.any(ids >= len(f))
+                    ):
+                        raise ValueError("Marcação inválida.")
+                    mark.ids = ids.astype(np.int32, copy=False)
             if "group_names" in z:
                 for i, name in enumerate(json.loads(str(z["group_names"]))):
                     ids = z[f"group_{i}"]

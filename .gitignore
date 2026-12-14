@@ -4,3 +4,4 @@ __pycache__/
 *.3mf
 *.stl
 *.obj
+kernel/target/

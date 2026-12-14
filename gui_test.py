@@ -10,7 +10,7 @@ w.show()
 app.processEvents()
 v = w.v
 print(v.size(), len(w.m.f))
-w.grab().save("/tmp/rv.png")
+# A verificação visual pode ser feita com w.grab().
 
 
 def drag(a, b):
@@ -49,6 +49,7 @@ from core import split
 parts = split(w.m, v.paths, np.column_stack((v.basis(), w.m.center)), 0)
 print([p.volume() for p in parts.values()])
 # A geometric change and a mask must be undone together.
+w.v.clear()
 w.mode(False)
 w.load(demo(), "Teste")
 w.choose(4)
@@ -114,7 +115,7 @@ assert np.linalg.norm(xyz[:, :2], axis=1).min() > 25
 print("Faixa de 360 graus", len(ids))
 v.camera(0.3, 0.1)
 app.processEvents()
-w.grab().save("/tmp/resultado.png")
+
 
 w.dirty = False
 w.close()

@@ -10,6 +10,7 @@ from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray
 from vtkmodules.vtkIOGeometry import vtkSTLReader, vtkOBJReader
 from vtkmodules.vtkFiltersCore import vtkTriangleFilter, vtkCleanPolyData
 from core import Model
+from safeio import atomic_file
 
 CODES = ["4", "8"] + [f"{i:X}C" for i in range(13)]
 
@@ -157,7 +158,10 @@ def read3mf(z, choose=None):
                 np.asarray(p).reshape(-1, 3) @ mat[:3, :3].T.astype("f")
                 + mat[:3, 3].astype("f")
             )
-            ids = np.asarray(f).reshape(-1, 3) + offset
+            local = np.asarray(f).reshape(-1, 3)
+            if local.min() < 0 or local.max() >= len(p) // 3:
+                raise ValueError("Índice de face fora do objeto 3MF.")
+            ids = local + offset
             faces.append(ids[:, ::-1] if np.linalg.det(mat[:3, :3]) < 0 else ids)
             buf = np.frombuffer(s, np.uint8).copy()
             buf[buf == 255] = fallback if fallback < 15 else 0
@@ -191,7 +195,10 @@ def read3mf(z, choose=None):
 
 def write3mf(m, path):
     slots = m.slots()
-    with ZipFile(path, "w", ZIP_DEFLATED, compresslevel=3) as z:
+    with (
+        atomic_file(path) as dest,
+        ZipFile(dest, "w", ZIP_DEFLATED, compresslevel=3) as z,
+    ):
         z.writestr(
             "[Content_Types].xml",
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="application/octet-stream"/></Types>',
@@ -242,7 +249,7 @@ def write3mf(m, path):
 
 
 def write_parts(parts, path):
-    with ZipFile(path, "w", ZIP_DEFLATED) as z:
+    with atomic_file(path) as dest, ZipFile(dest, "w", ZIP_DEFLATED) as z:
         for name, solid in parts.items():
             mesh = solid.to_mesh()
             p, f = mesh.vert_properties[:, :3], mesh.tri_verts
