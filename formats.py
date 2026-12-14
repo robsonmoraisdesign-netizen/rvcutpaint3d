@@ -1,0 +1,236 @@
+from array import array
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+import json, re, posixpath
+import xml.etree.ElementTree as ET
+import numpy as np
+from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
+from vtkmodules.vtkCommonCore import vtkPoints
+from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray
+from vtkmodules.vtkIOGeometry import vtkSTLReader, vtkOBJReader
+from vtkmodules.vtkFiltersCore import vtkTriangleFilter, vtkCleanPolyData
+from core import Model
+
+CODES = ["4", "8"] + [f"{i:X}C" for i in range(13)]
+
+
+def polydata(m):
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(m.p))
+    cells = vtkCellArray()
+    cells.SetData(3, numpy_to_vtk(m.f.ravel()))
+    poly = vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetPolys(cells)
+    return poly
+
+
+def read(path):
+    ext = Path(path).suffix.lower()
+    if ext == ".rvp":
+        return Model.load(path)
+    if ext == ".3mf":
+        with ZipFile(path) as z:
+            m = read3mf(z)
+    else:
+        reader = vtkOBJReader() if ext == ".obj" else vtkSTLReader()
+        reader.SetFileName(str(path))
+        clean = vtkCleanPolyData()
+        clean.SetInputConnection(reader.GetOutputPort())
+        tri = vtkTriangleFilter()
+        tri.SetInputConnection(clean.GetOutputPort())
+        tri.Update()
+        g = tri.GetOutput()
+        if not g.GetNumberOfPolys():
+            raise ValueError("Nenhum triângulo encontrado")
+        m = Model(
+            vtk_to_numpy(g.GetPoints().GetData()),
+            vtk_to_numpy(g.GetPolys().GetConnectivityArray()),
+        )
+    while len(m.f) < 24000:
+        m.refine()
+    return m
+
+
+def read3mf(z):
+    files = {k.lower(): k for k in z.namelist()}
+    colors = []
+    if "metadata/project_settings.config" in files:
+        try:
+            colors = json.loads(z.read(files["metadata/project_settings.config"])).get(
+                "filament_colour", []
+            )[:15]
+        except ValueError:
+            pass
+    cache = {}
+    ignored = 0
+
+    def parse(path):
+        nonlocal ignored
+        if path in cache:
+            return cache[path]
+        objs, items = {}, []
+        unit = 1
+        with z.open(files[path]) as stream:
+            for event, el in ET.iterparse(stream, events=("start", "end")):
+                tag = el.tag.split("}")[-1]
+                if event == "end":
+                    el.clear()
+                    if tag in ("vertex", "triangle"):
+                        container.clear()
+                    continue
+                a = el.attrib
+                if tag in ("vertices", "triangles"):
+                    container = el
+                if tag == "model":
+                    unit = {
+                        "inch": 25.4,
+                        "foot": 304.8,
+                        "meter": 1000,
+                        "centimeter": 10,
+                        "micron": 0.001,
+                    }.get(a.get("unit"), 1)
+                elif tag == "base" and "metadata/project_settings.config" not in files:
+                    colors.append(a.get("displaycolor", "#eeeeee")[:7])
+                elif tag == "object":
+                    p, f, s, children = array("f"), array("i"), bytearray(), []
+                    objs[a["id"]] = (p, f, s, children)
+                    default = int(a.get("pindex", 0))
+                elif tag == "vertex":
+                    p.extend([float(a[k]) * unit for k in "xyz"])
+                elif tag == "triangle":
+                    f.extend([int(a[k]) for k in ("v1", "v2", "v3")])
+                    code = a.get("paint_color", "").upper()
+                    if code and code not in CODES:
+                        ignored += 1
+                    slot = (
+                        CODES.index(code)
+                        if code in CODES
+                        else int(a.get("p1", default))
+                    )
+                    s.append(slot if 0 <= slot < 15 else 0)
+                elif tag in ("item", "component"):
+                    sub = next(
+                        (v for k, v in a.items() if k.split("}")[-1] == "path"), None
+                    )
+                    target = (
+                        posixpath.normpath(posixpath.join(posixpath.dirname(path), sub))
+                        .lower()
+                        .lstrip("/")
+                        if sub
+                        else path
+                    )
+                    mat = np.eye(4)
+                    if "transform" in a:
+                        mat[:3] = np.fromstring(a["transform"], sep=" ").reshape(4, 3).T
+                        mat[:3, 3] *= unit
+                    (items if tag == "item" else children).append(
+                        (target, a["objectid"], mat)
+                    )
+        cache[path] = objs, items
+        return objs, items
+
+    pts, faces, base = [], [], []
+    offset = 0
+
+    def visit(link, parent, depth):
+        nonlocal offset
+        if depth > 32:
+            raise ValueError("Referência circular em 3MF")
+        path, key, tr = link
+        mat = parent @ tr
+        p, f, s, children = parse(path)[0][key]
+        if f:
+            pts.append(
+                np.asarray(p).reshape(-1, 3) @ mat[:3, :3].T.astype("f")
+                + mat[:3, 3].astype("f")
+            )
+            ids = np.asarray(f).reshape(-1, 3) + offset
+            faces.append(ids[:, ::-1] if np.linalg.det(mat[:3, :3]) < 0 else ids)
+            base.append(np.frombuffer(s, np.uint8))
+            offset += len(p) // 3
+        for c in children:
+            visit(c, mat, depth + 1)
+
+    for item in parse("3d/3dmodel.model")[1]:
+        visit(item, np.eye(4), 0)
+    palette = [
+        c[:7] if re.fullmatch(r"#[0-9a-fA-F]{6}", c[:7]) else "#cccccc" for c in colors
+    ]
+    m = Model(np.vstack(pts), np.vstack(faces), np.concatenate(base), palette)
+    if ignored:
+        m.warning = f"{ignored} faces com codificação de pintura não reconhecida receberam a cor base."
+    return m
+
+
+def write3mf(m, path):
+    slots = m.slots()
+    with ZipFile(path, "w", ZIP_DEFLATED, compresslevel=3) as z:
+        z.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="application/octet-stream"/></Types>',
+        )
+        z.writestr(
+            "_rels/.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
+        )
+        z.writestr(
+            "Metadata/project_settings.config",
+            json.dumps(dict(filament_colour=m.colors)),
+        )
+        with z.open("3D/3dmodel.model", "w", force_zip64=True) as out:
+
+            def put(s):
+                out.write(s.encode())
+
+            put(
+                '<model unit="millimeter" xml:lang="pt-BR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021"><metadata name="Application">RV CutPaint 3D</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><resources><basematerials id="2">'
+            )
+            for i, c in enumerate(m.colors):
+                if not re.fullmatch(r"#[a-fA-F0-9]{6}", c):
+                    raise ValueError("Cor inválida")
+                put(f'<base name="Filamento {i + 1}" displaycolor="{c}"/>')
+            put(
+                '</basematerials><object id="1" type="model" pid="2" pindex="0"><mesh><vertices>'
+            )
+            for i in range(0, len(m.p), 8192):
+                put(
+                    "".join(
+                        '<vertex x="%.9g" y="%.9g" z="%.9g"/>' % tuple(v)
+                        for v in m.p[i : i + 8192].tolist()
+                    )
+                )
+            put("</vertices><triangles>")
+            for i in range(0, len(m.f), 8192):
+                put(
+                    "".join(
+                        f'<triangle v1="{a}" v2="{b}" v3="{c}" pid="2" p1="{s}" paint_color="{CODES[s]}"/>'
+                        for (a, b, c), s in zip(
+                            m.f[i : i + 8192].tolist(), slots[i : i + 8192].tolist()
+                        )
+                    )
+                )
+            put(
+                '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>'
+            )
+
+
+def write_parts(parts, path):
+    with ZipFile(path, "w", ZIP_DEFLATED) as z:
+        for name, solid in parts.items():
+            mesh = solid.to_mesh()
+            p, f = mesh.vert_properties[:, :3], mesh.tri_verts
+            with z.open(name + ".stl", "w") as out:
+                out.write(bytes(80) + len(f).to_bytes(4, "little"))
+                for i in range(0, len(f), 65536):
+                    v = p[f[i : i + 65536]]
+                    a = np.zeros(
+                        len(v),
+                        dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")],
+                    )
+                    a["v"] = v
+                    n = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+                    a["n"] = n / np.maximum(
+                        np.linalg.norm(n, axis=1, keepdims=True), 1e-20
+                    )
+                    out.write(a.tobytes())
