@@ -1,0 +1,189 @@
+"""Geometria em milímetros, índices 32 bits, máscaras independentes da câmera."""
+
+import json
+from dataclasses import dataclass, field
+import numpy as np
+import manifold3d as md
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import breadth_first_order
+
+COLORS = ["#DBE4EF", "#12B294", "#FF7849", "#374365", "#F5BA48", "#975FDB"]
+
+
+@dataclass
+class Mark:
+    name: str
+    op: int
+    ids: np.ndarray
+
+
+@dataclass
+class Layer:
+    name: str
+    slot: int
+    visible: bool = True
+    marks: list = field(default_factory=list)
+
+    def mask(self, n):
+        a = np.zeros(n, bool)
+        for m in self.marks:
+            if m.op == 2:
+                a[m.ids] ^= True
+            else:
+                a[m.ids] = m.op == 0
+        return a
+
+
+class Model:
+    def __init__(self, p, f, base=None, palette=None):
+        self.p = np.ascontiguousarray(p, np.float32).reshape(-1, 3)
+        self.f = np.ascontiguousarray(f, np.int32).reshape(-1, 3)
+        if (
+            not self.f.size
+            or not np.isfinite(self.p).all()
+            or self.f.min() < 0
+            or self.f.max() >= len(self.p)
+        ):
+            raise ValueError("Malha inválida ou vazia")
+        self.base = (
+            np.zeros(len(self.f), np.uint8)
+            if base is None
+            else np.asarray(base, np.uint8)
+        )
+        self.colors = list(palette or COLORS)[:15]
+        while len(self.colors) <= min(14, self.base.max()):
+            self.colors.append(COLORS[len(self.colors) % 6])
+        if len(self.base) != len(self.f):
+            raise ValueError("Número inválido de cores por face")
+        self.layers = [Layer("Camada 1", 1)]
+        if len(self.colors) == 1:
+            self.colors.append(COLORS[1])
+        self.center = (self.p.min(0) + self.p.max(0)) * 0.5
+        self.size = float(np.linalg.norm(np.ptp(self.p, axis=0)))
+        if not self.size:
+            raise ValueError("Modelo sem extensão")
+        self.edges = None
+        self.warning = ""
+
+    def slots(self):
+        s = self.base.copy()
+        s[s >= len(self.colors)] = 0
+        for l in self.layers:
+            if l.visible:
+                s[l.mask(len(s))] = l.slot
+        return s
+
+    def refine(self):
+        # Uma aresta compartilhada recebe um único vértice, evitando fendas.
+        n = len(self.f)
+        keys = edgekeys(self.f)
+        e, idx = np.unique(keys, return_inverse=True)
+        mid = (self.p[e >> 32] + self.p[e & 0xFFFFFFFF]) * 0.5
+        a, b, c = self.f.T
+        x, y, z = idx.reshape(3, n).astype(np.int32) + len(self.p)
+        faces = np.column_stack((a, x, z, x, b, y, z, y, c, x, y, z)).reshape(-1, 3)
+        pts = np.vstack((self.p, mid))
+        for l in self.layers:
+            for m in l.marks:
+                m.ids = (4 * m.ids[:, None] + np.arange(4, dtype=np.int32)).ravel()
+        self.p, self.f, self.base, self.edges = pts, faces, self.base.repeat(4), None
+
+    def flood(self, seed, angle=180, block=None):
+        if self.edges is None:
+            k = edgekeys(self.f)
+            i = k.argsort()
+            eq = k[i[1:]] == k[i[:-1]]
+            self.edges = (
+                i[:-1][eq].astype(np.int32) % len(self.f),
+                i[1:][eq].astype(np.int32) % len(self.f),
+            )
+        a, b = self.edges
+        if block is not None:
+            keep = ~(block[a] | block[b])
+            a, b = a[keep], b[keep]
+        if angle < 180:
+            v = self.p[self.f]
+            ns = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+            ns /= np.maximum(np.linalg.norm(ns, axis=1, keepdims=True), 1e-20)
+            keep = (
+                np.einsum("ij,ij->i", ns[a], ns[b]) >= np.cos(np.radians(angle)) - 1e-6
+            )
+            a, b = a[keep], b[keep]
+        graph = csr_matrix(
+            (np.ones(len(a), np.uint8), (a, b)), shape=(len(self.f),) * 2
+        )
+        return breadth_first_order(
+            graph, seed, directed=False, return_predecessors=False
+        ).astype(np.int32)
+
+    def save(self, path):
+        arrays = dict(p=self.p, f=self.f, base=self.base)
+        layers = []
+        for i, l in enumerate(self.layers):
+            marks = []
+            for j, m in enumerate(l.marks):
+                key = f"m{i}_{j}"
+                arrays[key] = m.ids
+                marks.append([m.name, m.op, key])
+            layers.append([l.name, l.slot, l.visible, marks])
+        with open(path, "wb") as out:
+            np.savez_compressed(out, meta=json.dumps([self.colors, layers]), **arrays)
+
+    @staticmethod
+    def load(path):
+        with np.load(path, allow_pickle=False) as z:
+            colors, layers = json.loads(str(z["meta"]))
+            m = Model(z["p"], z["f"], z["base"], colors)
+            m.layers = [
+                Layer(n, s, v, [Mark(t, o, z[k]) for t, o, k in ms])
+                for n, s, v, ms in layers
+            ]
+            if not m.layers or any(not 0 <= l.slot < len(colors) for l in m.layers):
+                raise ValueError("Projeto inválido")
+            m.slots()
+            return m
+
+
+def edgekeys(f):
+    a = f.T.astype(np.int64)
+    b = np.roll(a, -1, axis=0)
+    return ((np.minimum(a, b) << 32) | np.maximum(a, b)).ravel()
+
+
+def split(model, paths, frame, mode):
+    mesh = md.Mesh(model.p.copy(), model.f.astype(np.uint32))
+    mesh.merge()
+    solid = md.Manifold(mesh)
+    if solid.status() != md.Error.NoError or solid.volume() <= 0:
+        raise ValueError("O corte precisa de uma malha fechada e orientada para fora.")
+
+    def tool(lines):
+        section = (
+            md.CrossSection.even_odd(lines)
+            if hasattr(md.CrossSection, "even_odd")
+            else md.CrossSection(lines, md.FillRule.EvenOdd)
+        )
+        if section.is_empty():
+            raise ValueError("Contorno sem área.")
+        d = model.size * 2
+        return section.extrude(2 * d).translate([0, 0, -d]).transform(frame)
+
+    if mode == 2:
+        a, rest = solid.split(tool(paths[:1]))
+        b, middle = rest.split(tool(paths[1:]))
+        parts = dict(meio=middle, lado_A=a, lado_B=b)
+    else:
+        if mode == 0:
+            a, b = paths
+            distance = lambda c: (
+                np.linalg.norm(a[-1] - c[0]) + np.linalg.norm(a[0] - c[-1])
+            )
+            paths = [np.vstack([a, min([b, b[::-1]], key=distance)])]
+        inside, outside = solid.split(tool(paths))
+        parts = dict(recorte=inside, restante=outside)
+    if any(
+        p.is_empty() or p.status() != md.Error.NoError or p.volume() <= 0
+        for p in parts.values()
+    ):
+        raise ValueError("Uma peça ficou vazia. Reposicione os contornos.")
+    return parts
