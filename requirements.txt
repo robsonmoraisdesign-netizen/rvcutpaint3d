@@ -4,3 +4,4 @@ shiboken6==6.10.2
 vtk==9.5.2
 manifold3d==3.3.2
 scipy==1.16.3
+embreex==4.4.0.post1

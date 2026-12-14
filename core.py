@@ -55,7 +55,8 @@ class Model:
             self.colors.append(COLORS[len(self.colors) % 6])
         if len(self.base) != len(self.f):
             raise ValueError("Número inválido de cores por face")
-        self.layers = [Layer("Camada 1", 1)]
+        self.layers = [Layer("Camada 1", 0 if np.all(self.base == 1) else 1)]
+        self.groups = {}
         if len(self.colors) == 1:
             self.colors.append(COLORS[1])
         self.center = (self.p.min(0) + self.p.max(0)) * 0.5
@@ -86,6 +87,10 @@ class Model:
         for l in self.layers:
             for m in l.marks:
                 m.ids = (4 * m.ids[:, None] + np.arange(4, dtype=np.int32)).ravel()
+        self.groups = {
+            k: (4 * ids[:, None] + np.arange(4, dtype=np.int32)).ravel()
+            for k, ids in self.groups.items()
+        }
         self.p, self.f, self.base, self.edges = pts, faces, self.base.repeat(4), None
 
     def flood(self, seed, angle=180, block=None):
@@ -126,6 +131,9 @@ class Model:
                 arrays[key] = m.ids
                 marks.append([m.name, m.op, key])
             layers.append([l.name, l.slot, l.visible, marks])
+        arrays["group_names"] = json.dumps(list(self.groups))
+        for i, ids in enumerate(self.groups.values()):
+            arrays[f"group_{i}"] = ids
         with open(path, "wb") as out:
             np.savez_compressed(out, meta=json.dumps([self.colors, layers]), **arrays)
 
@@ -140,6 +148,17 @@ class Model:
             ]
             if not m.layers or any(not 0 <= l.slot < len(colors) for l in m.layers):
                 raise ValueError("Projeto inválido")
+            if "group_names" in z:
+                for i, name in enumerate(json.loads(str(z["group_names"]))):
+                    ids = z[f"group_{i}"]
+                    if (
+                        ids.ndim != 1
+                        or ids.dtype.kind not in "iu"
+                        or np.any(ids < 0)
+                        or np.any(ids >= len(m.f))
+                    ):
+                        raise ValueError("Grupo inválido.")
+                    m.groups[name] = ids.astype("i")
             m.slots()
             return m
 

@@ -1,9 +1,9 @@
 import math
 import numpy as np
 from PySide6.QtCore import Qt, QPointF, Signal
-from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor, QBrush
+from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor
 from PySide6.QtWidgets import QWidget
-import vtkmodules.vtkRenderingOpenGL2
+import vtkmodules.vtkRenderingOpenGL2  # noqa: F401 - registra o backend OpenGL do VTK
 from vtkmodules.vtkRenderingCore import (
     vtkRenderer,
     vtkRenderWindow,
@@ -13,6 +13,15 @@ from vtkmodules.vtkRenderingCore import (
 )
 from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 from formats import polydata
+from painting import (
+    Picker,
+    Surface,
+    polygon_test,
+    stroke_test,
+    join_band,
+    cubic,
+    local_refine,
+)
 
 left, right = Qt.LeftButton, Qt.RightButton
 
@@ -64,14 +73,25 @@ class View(QWidget):
         self.through = False
         self.cursorpos = None
         self.img = None
-        self.ids = None
         self.m = None
+        self.snap = False
+        self.offset = 0
+        self.multiple = 0
+        self.invert = False
+        self.plane = None
+        self.pending = []
+        self.adaptive = True
+        self.prepared = None
+        self.surface = None
+        self.feedback = QColor("#12B294")
 
     def load(self, m, fit=True):
         self.m = m
+        self.prepared = None
         self.poly = polydata(m)
         self.mapper.SetInputData(self.poly)
-        self.ids = None
+        self.picker = Picker(m)
+        self.surface = None
         self.clear()
         if fit:
             self.yaw, self.pitch = 0, 0.17
@@ -105,7 +125,7 @@ class View(QWidget):
     def screen(self, v):
         return (v - self.pan) * [1, -1] / self.factor() + self.origin()
 
-    def raster(self, labels=False):
+    def raster(self):
         w, h = self.width(), self.height()
         self.w.SetSize(w, h)
         b = self.basis()
@@ -115,21 +135,11 @@ class View(QWidget):
         self.cam.SetViewUp(*b[:, 1])
         self.cam.SetParallelScale(h * self.factor() / 2)
         self.cam.SetClippingRange(self.m.size * 0.1, self.m.size * 4)
-        self.actor.GetProperty().SetLighting(not labels)
-        self.r.SetGradientBackground(not labels)
-        self.r.SetBackground(*((0, 0, 0) if labels else (0.085, 0.105, 0.145)))
+        self.actor.GetProperty().SetLighting(True)
+        self.r.SetGradientBackground(True)
+        self.r.SetBackground(0.085, 0.105, 0.145)
         self.r.SetBackground2(0.20, 0.24, 0.31)
-        if labels:
-            if len(self.m.f) > 16777214:
-                raise ValueError("A seleção visível suporta até 16.777.214 faces.")
-            colors = (
-                np.arange(1, len(self.m.f) + 1, dtype="<u4")
-                .view("u1")
-                .reshape(-1, 4)[:, :3]
-                .copy()
-            )
-        else:
-            colors = self.rgb
+        colors = self.rgb
         self.poly.GetCellData().SetScalars(numpy_to_vtk(colors))
         self.w.Render()
         f = vtkWindowToImageFilter()
@@ -142,8 +152,6 @@ class View(QWidget):
             .reshape(h, w, 3)[::-1]
             .copy()
         )
-        if labels:
-            return arr.astype(np.int32) @ np.array([1, 256, 65536], np.int32) - 1
         return QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888).copy()
 
     def render(self):
@@ -153,204 +161,359 @@ class View(QWidget):
         self.update()
 
     def camera(self, y, p):
-        if self.paths or self.nodes:
-            return self.notice.emit("Conclua ou limpe os traçados para girar.")
+        if self.cut >= 0 and (self.paths or self.nodes):
+            return self.notice.emit("Conclua o corte antes de mudar a vista.")
         self.yaw, self.pitch = y, p
         self.pan[:] = 0
         self.mag = 1
-        self.ids = None
         self.render()
 
     def resizeEvent(self, event):
-        self.ids = None
         self.render()
 
     def wheelEvent(self, e):
-        if self.nodes:
-            return
         a = xy(e.position())
         old = self.local(a)
         self.mag = np.clip(self.mag * 1.16 ** (e.angleDelta().y() / 120), 0.08, 200)
         self.pan += old - self.local(a)
-        self.ids = None
         self.render()
+
+    @property
+    def anchored(self):
+        return self.cut < 0 and self.snap and self.tool in (1, 2)
+
+    @property
+    def multi(self):
+        return self.multiple if self.cut < 0 and self.tool in (1, 2, 3, 4, 5) else 0
 
     def clear(self):
         self.paths = []
+        self.pending = []
         self.reset()
 
     def reset(self):
         self.nodes = []
         self.drag = None
+        if not self.pending:
+            self.plane = None
         self.changed.emit()
         self.update()
+
+    def cancel(self):
+        self.pending = []
+        self.reset()
+        self.notice.emit("Traçado cancelado.")
 
     def undo_point(self):
         if self.nodes:
             self.nodes.pop()
+        elif self.pending:
+            self.pending = []
         elif self.paths:
             self.paths.pop()
+        if not self.pending and not self.nodes:
+            self.plane = None
         self.changed.emit()
         self.update()
 
-    def path(self):
-        q = QPainterPath()
-        if not self.nodes:
-            return q
-        points = [(self.screen(a), d / self.factor() * [1, -1]) for a, d in self.nodes]
-        a = point(points[0][0])
-        b = point(points[-1][0])
-        if self.tool in (4, 5):
-            from PySide6.QtCore import QRectF
+    def project(self, p):
+        return self.screen((p - self.m.center) @ self.basis()[:, :2])
 
-            rect = QRectF(a, b).normalized()
+    def to_world(self, a):
+        if self.anchored:
+            return a
+        if self.plane is None:
+            return self.m.center + a @ self.basis()[:, :2].T
+        return self.m.center + self.plane[:, 2] * self.offset + a @ self.plane[:, :2].T
+
+    def input_coord(self, pos):
+        uv = self.local(pos)
+        if self.anchored:
+            hit = self.picker.hit(uv, self.basis())
+            if hit is None:
+                return None
+            return [hit[1], np.zeros(3), hit[0]]
+        if self.plane is None:
+            self.plane = self.basis()
+        n = self.plane[:, 2]
+        direction = self.basis()[:, 2]
+        dot = n @ direction
+        if abs(dot) < 0.015:
+            return None
+        origin = self.basis()[:, :2] @ uv
+        hit = origin + direction * ((self.offset - n @ origin) / dot)
+        return [self.plane[:, :2].T @ hit, np.zeros(2), -1]
+
+    def points(self, nodes, closed):
+        if self.tool in (4, 5):
+            a, b = nodes[0][0], nodes[-1][0]
             if self.tool == 4:
-                q.addEllipse(rect)
-            else:
-                q.addRect(rect)
-            return q
-        q.moveTo(a)
-        if self.tool == 0 and len(points) == 1:
-            q.lineTo(a + QPointF(0.01, 0))
-        close = self.tool != 0 and self.cut != 0
-        if close and len(points) > 1:
-            points.append(points[0])
-        for (u, d), (v, h) in zip(points, points[1:]):
-            if self.tool == 2:
-                q.cubicTo(point(u + d), point(v - h), point(v))
-            else:
-                q.lineTo(point(v))
-        if close:
+                t = np.linspace(0, 2 * np.pi, 257)
+                return (a + b) * 0.5 + np.column_stack((np.cos(t), np.sin(t))) * (
+                    b - a
+                ) * 0.5
+            return np.array([a, [b[0], a[1]], b, [a[0], b[1]], a])
+        if self.tool != 2:
+            return np.array([n[0] for n in nodes] + ([nodes[0][0]] if closed else []))
+        if len(nodes) < 2:
+            return np.array([nodes[0][0]])
+        return np.vstack(
+            [
+                cubic(a, b)
+                for a, b in zip(nodes, nodes[1:] + (nodes[:1] if closed else []))
+            ]
+        )
+
+    def closed(self):
+        return self.tool != 0 and self.cut != 0 and self.multi != 1
+
+    def outline(self, painter, points, color, fill=False, width=2):
+        if not len(points):
+            return
+        q = QPainterPath()
+        q.moveTo(point(points[0]))
+        for p in points[1:]:
+            q.lineTo(point(p))
+        if fill:
             q.closeSubpath()
-        q.setFillRule(Qt.OddEvenFill)
-        return q
+        painter.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if fill:
+            tone = QColor(self.feedback)
+            tone.setAlpha(95)
+            painter.setBrush(tone)
+        else:
+            painter.setBrush(Qt.NoBrush)
+        painter.drawPath(q)
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        if self.img:
-            painter.drawImage(0, 0, self.img)
-        painter.setRenderHint(QPainter.Antialiasing)
-        for i, ps in enumerate(self.paths):
-            painter.setPen(QPen(QColor("#68f8cc" if not i else "#ffa86c"), 2))
-            q = QPainterPath()
-            q.moveTo(point(self.screen(ps[0])))
-            for v in ps[1:]:
-                q.lineTo(point(self.screen(v)))
-            painter.drawPath(q)
-        if self.nodes:
-            painter.setPen(
-                QPen(
-                    QColor(101, 255, 213, 190),
-                    self.brush if self.tool == 0 else 2,
-                    Qt.SolidLine,
-                    Qt.RoundCap,
-                    Qt.RoundJoin,
+        try:
+            if self.img:
+                painter.drawImage(0, 0, self.img)
+            painter.setRenderHint(QPainter.Antialiasing)
+            for i, ps in enumerate(self.paths):
+                self.outline(
+                    painter, self.screen(ps), QColor("#68f8cc" if not i else "#ffa86c")
                 )
-            )
-            if self.tool != 0 and self.cut != 0:
-                painter.setBrush(QColor(101, 255, 213, 55))
-            painter.drawPath(self.path())
-            if self.tool in (1, 2):
-                for a, d in self.nodes:
-                    painter.setPen(QPen(QColor("#ffc073"), 1))
-                    painter.setBrush(QColor("#ffc073"))
-                    if length(d):
-                        painter.drawLine(
-                            point(self.screen(a - d)), point(self.screen(a + d))
+            if len(self.pending):
+                line = (
+                    self.m.p[self.pending]
+                    if self.anchored
+                    else self.to_world(np.array(self.pending))
+                )
+                self.outline(painter, self.project(line), QColor("#ffb364"), False, 3)
+            if self.nodes:
+                pts = self.points(self.nodes, self.closed())
+                if self.anchored and len(self.nodes) >= 2 and not self.drag:
+                    try:
+                        pts = self.m.p[
+                            self.topology().trace(
+                                self.nodes, self.tool == 2, self.closed()
+                            )
+                        ]
+                    except ValueError:
+                        pass
+                line = self.project(self.to_world(pts))
+                self.outline(
+                    painter,
+                    line,
+                    self.feedback if self.tool == 0 else QColor("#6af8db"),
+                    self.closed() and not self.anchored,
+                    self.brush if self.tool == 0 else 2,
+                )
+                if self.tool in (1, 2):
+                    for i, (a, d, _) in enumerate(self.nodes):
+                        painter.setPen(QPen(QColor("#ffbf76"), 1))
+                        painter.setBrush(QColor("#ffbf76"))
+                        if length(d):
+                            e1, e2 = [
+                                point(self.project(self.to_world(a + d * k)))
+                                for k in (-1, 1)
+                            ]
+                            painter.drawLine(e1, e2)
+                            for e in (e1, e2):
+                                painter.drawEllipse(e, 4, 4)
+                        painter.setBrush(Qt.white if i else QColor("#76ffb5"))
+                        painter.drawEllipse(
+                            point(self.project(self.to_world(a))),
+                            5 if not i else 4,
+                            5 if not i else 4,
                         )
-                        for k in (-1, 1):
-                            painter.drawEllipse(point(self.screen(a + k * d)), 4, 4)
-                    painter.setBrush(Qt.white)
-                    painter.drawEllipse(point(self.screen(a)), 4, 4)
-        if self.cursorpos is not None and self.tool == 0:
-            painter.setBrush(Qt.NoBrush)
-            painter.setPen(Qt.white)
-            painter.drawEllipse(point(self.cursorpos), self.brush / 2, self.brush / 2)
-        painter.end()
+            if self.cursorpos is not None and self.tool == 0:
+                painter.setBrush(Qt.NoBrush)
+                painter.setPen(Qt.white)
+                painter.drawEllipse(
+                    point(self.cursorpos), self.brush / 2, self.brush / 2
+                )
+        finally:
+            painter.end()
 
-    def visible(self):
-        if self.ids is None:
-            self.ids = self.raster(True)
-        return self.ids
+    def topology(self):
+        if self.surface is None:
+            self.surface = Surface(self.m)
+        return self.surface
 
     def finish(self, subtract=False):
         if not self.nodes:
             return
-        q = self.path()
-        if self.cut >= 0:
-            ps = (
-                np.array([self.local(xy(v)) for v in q.toSubpathPolygons()[0]])
-                if not q.isEmpty()
-                else []
-            )
-            if len(ps) < (2 if self.cut == 0 else 4):
-                return self.notice.emit("Adicione mais pontos antes de concluir.")
-            self.paths.append(ps)
-        else:
-            w, h = self.width(), self.height()
-            img = QImage(w, h, QImage.Format_Grayscale8)
-            img.fill(0)
-            painter = QPainter(img)
-            if self.tool == 0:
-                painter.strokePath(
-                    q,
-                    QPen(Qt.white, self.brush, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin),
+        closed = self.closed()
+        if self.tool in (1, 2, 3) and len(self.nodes) < (3 if closed else 2):
+            return self.notice.emit("Adicione mais pontos antes de concluir.")
+        if self.tool in (4, 5) and len(self.nodes) < 2:
+            return self.reset()
+        try:
+            ps = self.points(self.nodes, closed)
+            if self.cut >= 0:
+                self.paths.append(ps)
+                self.reset()
+                return
+            if self.anchored:
+                ps = self.topology().trace(self.nodes, self.tool == 2, closed)
+            if self.multi and not self.pending:
+                self.pending = ps.tolist()
+                self.reset()
+                self.notice.emit(
+                    "Primeiro contorno pronto. Desenhe o segundo para aplicar a cor."
                 )
+                return
+            self.prepared = None
+            if self.anchored:
+                paths = [ps]
+                if self.multi == 2:
+                    paths.insert(0, np.asarray(self.pending, dtype="i"))
+                elif self.multi == 1:
+                    s = self.topology()
+                    a = np.asarray(self.pending, dtype="i")
+                    b = ps
+                    dist = lambda i, j: length(self.m.p[i] - self.m.p[j])
+                    if dist(a[-1], b[0]) + dist(a[0], b[-1]) > dist(
+                        a[-1], b[-1]
+                    ) + dist(a[0], b[0]):
+                        b = b[::-1]
+
+                    def bridge(i, j):
+                        def node(k):
+                            return [
+                                self.m.p[k].astype(float),
+                                np.zeros(3),
+                                int(np.flatnonzero((self.m.f == k).any(1))[0]),
+                            ]
+
+                        return s.segment(node(i), node(j), False)[1:-1]
+
+                    paths = [
+                        np.asarray(
+                            [*a, *bridge(a[-1], b[0]), *b, *bridge(b[-1], a[0]), a[0]],
+                            dtype="i",
+                        )
+                    ]
+                ids = self.topology().regions(paths)
             else:
-                painter.fillPath(q, QBrush(Qt.white))
-            painter.end()
-            mask = np.frombuffer(img.bits(), np.uint8).reshape(h, -1)[:, :w] > 0
-            if self.through:
-                chunks = []
-                for i in range(0, len(self.m.f), 100000):
-                    centers = self.m.p[self.m.f[i : i + 100000]].mean(1)
-                    a = self.screen(
-                        (centers - self.m.center) @ self.basis()[:, :2]
-                    ).astype(int)
-                    x, y = a.T
-                    j = np.where((x >= 0) & (x < w) & (y >= 0) & (y < h))[0]
-                    chunks.append(i + j[mask[y[j], x[j]]])
-                ids = np.concatenate(chunks).astype(np.int32)
-            else:
-                ids = np.unique(self.visible()[mask])
-                ids = ids[(ids >= 0) & (ids < len(self.m.f))]
+                if self.multi == 1:
+                    ps = join_band(np.asarray(self.pending), ps)
+                if self.tool == 0:
+                    radius = self.brush * self.factor() / 2
+                    mask = lambda uv: stroke_test(uv, ps, radius)
+                elif self.multi == 2:
+                    first = np.asarray(self.pending)
+                    mask = lambda uv: polygon_test(uv, ps) ^ polygon_test(uv, first)
+                else:
+                    mask = lambda uv: polygon_test(uv, ps)
+                picker = self.picker
+                if self.adaptive and self.tool != 0 and len(self.m.f) < 2000000:
+                    paths = [ps, first] if self.multi == 2 else [ps]
+                    refined = local_refine(
+                        self.m,
+                        self.plane,
+                        paths,
+                        max(1.5 * self.factor(), self.m.size / 6000),
+                    )
+                    if refined is not self.m:
+                        self.prepared = refined
+                        picker = Picker(refined)
+                ids = picker.project(self.plane, mask, self.through)
+            if not len(ids):
+                self.prepared = None
+                return self.notice.emit(
+                    "Sem faces na área. Amplie o contorno ou refine a malha."
+                )
+            if self.invert:
+                outside = np.ones(len((self.prepared or self.m).f), bool)
+                outside[ids] = False
+                ids = np.flatnonzero(outside).astype("i")
+            if not len(ids):
+                self.prepared = None
+                self.reset()
+                return self.notice.emit("A inversão deixou a seleção vazia.")
             self.selected.emit(ids, subtract)
-        self.reset()
+            self.prepared = None
+            self.pending = []
+            self.reset()
+        except ValueError as error:
+            self.prepared = None
+            self.notice.emit(str(error))
 
     def mousePressEvent(self, e):
         pos = xy(e.position())
-        a = self.local(pos)
         if e.button() != left:
-            if e.button() == right and (self.nodes or self.paths):
-                return self.notice.emit("Vista bloqueada durante o traçado.")
+            if e.button() == right and self.cut >= 0 and (self.nodes or self.paths):
+                return self.notice.emit("A vista fica fixa durante o corte.")
             self.drag = ("rotate" if e.button() == right else "pan", pos)
             return
         if self.cut >= 0 and len(self.paths) >= 2:
-            return self.notice.emit("Dois contornos prontos. Use Cortar ou Voltar.")
+            return self.notice.emit("Dois contornos prontos.")
         if self.tool >= 6:
-            i = self.visible()[int(pos[1]), int(pos[0])]
-            if 0 <= i < len(self.m.f):
-                self.clicked.emit(int(i))
+            hit = self.picker.hit(self.local(pos), self.basis())
+            if hit is not None:
+                self.clicked.emit(hit[0])
             return
-        if self.tool in (1, 2):
-            if (
-                len(self.nodes) >= 3
-                and self.cut != 0
-                and length(self.screen(self.nodes[0][0]) - pos) < 6
-                and not e.modifiers() & Qt.ShiftModifier
-            ):
-                return self.finish()
-            for n in self.nodes:
+        if self.tool in (1, 2) and not e.modifiers() & Qt.ControlModifier:
+            front = (
+                self.picker.hit(self.local(pos), self.basis())
+                if self.anchored
+                else None
+            )
+            for i, n in enumerate(self.nodes):
                 for s in (0, 1, -1):
-                    if length(self.screen(n[0] + s * n[1]) - pos) < 7:
+                    if s and not n[1].any():
+                        continue
+                    if (
+                        self.anchored
+                        and not s
+                        and front is not None
+                        and length(front[1] - n[0]) > 10 * self.factor()
+                    ):
+                        continue
+                    if length(self.project(self.to_world(n[0] + s * n[1])) - pos) < 7:
+                        if (
+                            s == 0
+                            and i == 0
+                            and len(self.nodes) >= 3
+                            and self.closed()
+                            and not e.modifiers() & Qt.ShiftModifier
+                        ):
+                            return self.finish(bool(e.modifiers() & Qt.AltModifier))
                         self.drag = ("edit", n, s)
                         return
-            n = [a, np.zeros(2)]
+        n = self.input_coord(pos)
+        if n is None:
+            return self.notice.emit(
+                "Clique sobre a superfície."
+                if self.anchored
+                else "Gire a vista para enxergar o plano de desenho."
+            )
+        if self.tool in (1, 2):
             self.nodes.append(n)
             self.drag = ("edit", n, 1) if self.tool == 2 else None
+            self.notice.emit(
+                "Clique no início ou pressione Enter para pintar."
+                if self.closed()
+                else "Pressione Enter para concluir a linha."
+            )
         else:
-            self.nodes = [[a, np.zeros(2)]]
+            self.nodes = [n]
             self.drag = ("draw",)
+        self.changed.emit()
         self.update()
 
     def mouseMoveEvent(self, e):
@@ -368,26 +531,43 @@ class View(QWidget):
                         self.pitch + dy * 0.009, -math.pi / 2, math.pi / 2
                     )
                 self.drag = (kind, pos)
-                self.ids = None
                 self.render()
             elif kind == "edit":
                 _, n, s = self.drag
-                if s:
-                    n[1] = (self.local(pos) - n[0]) * s
+                if s and self.anchored:
+                    delta = self.local(pos) - self.basis()[:, :2].T @ (
+                        n[0] - self.m.center
+                    )
+                    n[1] = self.basis()[:, :2] @ delta * s
                 else:
-                    n[0] = self.local(pos)
+                    new = self.input_coord(pos)
+                    if new is not None:
+                        if s:
+                            n[1] = (new[0] - n[0]) * s
+                        else:
+                            n[0], n[2] = new[0], new[2]
             else:
-                a = self.local(pos)
+                n = self.input_coord(pos)
+                if n is None:
+                    return
                 if self.tool in (4, 5):
                     if e.modifiers() & Qt.ShiftModifier:
                         x, y = self.nodes[0][0]
-                        a[1] = y + math.copysign(abs(a[0] - x), a[1] - y)
-                    self.nodes[1:] = [[a, np.zeros(2)]]
-                elif length(pos - self.screen(self.nodes[-1][0])) > 1:
-                    self.nodes.append([a, np.zeros(2)])
+                        n[0][1] = y + math.copysign(abs(n[0][0] - x), n[0][1] - y)
+                    self.nodes[1:] = [n]
+                elif length(n[0] - self.nodes[-1][0]) > self.factor():
+                    self.nodes.append(n)
         self.update()
 
     def mouseReleaseEvent(self, e):
-        if self.drag and self.drag[0] == "draw":
+        if self.drag and self.drag[0] == "draw" and e.button() == left:
+            self.mouseMoveEvent(e)
             self.finish(bool(e.modifiers() & Qt.AltModifier))
+            if self.nodes:
+                self.reset()
         self.drag = None
+        self.update()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == left and self.tool in (1, 2):
+            self.finish()

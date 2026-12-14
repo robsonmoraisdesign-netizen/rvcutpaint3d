@@ -1,4 +1,4 @@
-# RV CutPaint 3D
+# RV CutPaint 3D 0.2
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
@@ -16,12 +16,20 @@ py -3.12 -m venv .venv
 
 No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv/bin/python. O iniciador portátil depende do runtime incluído no pacote e não é necessário para executar pelo código.
 
+## Pintura no braço, manga ou pulseira
+
+**Para pintar em volta da peça**, escolha a cor da camada, selecione Caneta ou Bézier e escolha **Snap na face** e **Dois contornos**. Clique sobre a pele junto à manga. Gire com o botão direito e continue dando a volta, colocando mais pontos nas curvas. Feche no primeiro ponto ou com Enter. Repita junto à luva. Ao fechar o segundo contorno, a cor é aplicada na região que toca os dois limites. Faça os dois contornos na mesma malha, sem cruzá-los. O caminho acompanha as arestas da superfície. Ctrl permite inserir um ponto quando outro nó se sobrepõe na tela.
+
+**Para pintar só a faixa projetada**, use **Plano** e **Entre duas linhas**. Trace a primeira linha aberta e pressione Enter. Repita na outra borda. O programa liga as extremidades e aplica a cor. O plano fica paralelo à vista do primeiro clique, com distância em milímetros ao centro do modelo. O botão direito continua girando a câmera. O preenchimento usa a direção original de projeção. Desative Atravessar para proteger as faces ocultas. Para uma forma vazada, use Dois contornos no plano e desenhe um limite dentro do outro.
+
+**Para guardar uma seleção**, use uma camada vazia e desenhe nela. Em Grupos de faces, clique em Salvar e dê um nome ao conjunto. Salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Aplique o grupo em outra camada com a operação desejada. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
+
 ## Primeira pintura
 
 1. Abra STL, OBJ ou 3MF. Para 3MF com vários itens de construção, selecione uma peça ou o conjunto. O vaso inicial permite praticar sem importar arquivos.
 2. Gire com o botão direito, aproxime com a roda e desloque com o botão central. A projeção é ortográfica.
 3. Crie uma camada, escolha **Elipse** e arraste segurando Shift. Repita para criar vários círculos. Clique em um filamento para recolorir o grupo inteiro. Editar cor muda o filamento em todas as camadas que o utilizam.
-4. Use **Mover para…** para transferir uma marcação. A camada no topo prevalece. O quadrado junto ao nome alterna sua visibilidade. A subtração afeta só a camada atual. Alt subtrai durante pinceladas. A opção Alternar interior inverte a seleção onde houver sobreposição.
+4. No laço livre, solte o mouse para aplicar a cor. Use **Mover para…** para transferir uma marcação. A camada no topo prevalece. O quadrado junto ao nome alterna sua visibilidade. A subtração afeta só a camada atual. Alt subtrai durante pinceladas. A opção Alternar interior inverte a seleção onde houver sobreposição.
 5. Na **Caneta**, clique em cada vértice. Em **Bézier**, arraste para definir a tangente. Mova os nós e as alças antes de concluir. Use Shift para mover o primeiro nó sem fechar o traçado. Enter conclui, Backspace remove um ponto e Esc cancela. O preenchimento usa a regra par-ímpar, inclusive em cruzamentos.
 6. **Preencher** percorre faces ligadas por arestas até o limite de ângulo entre vizinhas. Em **Interior**, desenhe primeiro uma borda contínua com o pincel na camada ativa e clique dentro. A seleção pode escapar por falhas na borda. Ctrl+Z desfaz e Ctrl+Y refaz.
 7. **Salvar projeto** guarda geometria, cores, camadas e máscaras por face em .rvp. **Exportar 3MF** grava a pintura visível. Confirme as atribuições no fatiador antes de imprimir.
@@ -32,17 +40,24 @@ Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda p
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.1
+## Limites da versão 0.2
 
-- As curvas viram máscaras de faces ao concluir. Os nós vetoriais concluídos e os traçados temporários de corte não são salvos no projeto.
-- A seleção visível usa os pixels atingidos na tela. Aproxime detalhes densos. A opção Atravessar considera os centros projetados das faces. Em malhas grosseiras, use Refinar para quadruplicar as faces mantendo as máscaras e reiniciando o histórico. A importação refina automaticamente malhas com menos de 24 mil triângulos. A seleção por cor de identificação suporta até 16.777.214 faces. A memória disponível pode limitar o uso antes disso.
-- A ferramenta Interior usa uma borda de faces pintadas. A seleção direta de loops de arestas do Blender ainda não está disponível.
+- Ao concluir, as curvas viram máscaras de faces. Os nós vetoriais e os traçados temporários de corte não ficam no projeto. Os grupos guardam faces, sem pesos por vértice.
+- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. Não se aplica ao pincel nem ao Snap. Desfazer reverte a pintura e esse refinamento juntos.
+- O Snap usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada.
+- A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.
 - O 3MF suporta até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.
 - Abertura, exportação e operações geométricas podem bloquear a janela durante o cálculo. Trabalhe com cópias e salve antes de operações grandes. OBJ importa geometria, sem MTL.
 
 ## Verificação
 
-Execute python tests.py para validar volumes, auto-interseção, conectividade, máscaras e arquivos. Execute python gui_test.py para exercitar a janela com renderização OpenGL. Em Linux sem monitor, use QT_QPA_PLATFORM=offscreen e EGL. O script benchmark.py requer psutil e mede apenas a preparação gráfica e a captura de IDs de uma malha já construída. Os testes desta primeira distribuição foram feitos no Linux.
+Execute `python -m unittest tests test_paint` para os testes geométricos, de oclusão e persistência. Execute `python gui_test.py` para exercitar a janela com OpenGL. Em Linux sem monitor, use QT_QPA_PLATFORM=offscreen e EGL. O script `benchmark.py` requer psutil e compara as faces de um retângulo no vaso com uma referência calculada pelas normais e coordenadas. No Linux, a malha de 1.376.256 faces teve 27.594 faces esperadas e selecionadas, sem omissões nem extras nessa área. A execução do pacote Windows e a leitura no Bambu Studio ainda precisam de validação.
+
+## Referências das correções
+
+- No [seletor do Bambu Studio](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/TriangleSelector.cpp), foram estudados o tratamento das vizinhanças e a subdivisão de triângulos. O [pintor](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/Gizmos/GLGizmoPainterBase.cpp) usa a interseção mais próxima da câmera.
+- No Blender, foram estudadas a [pintura de vértices](https://github.com/blender/blender/blob/main/source/blender/editors/sculpt_paint/mesh/paint_vertex.cc) e a [conversão de loops em regiões](https://github.com/blender/blender/blob/main/source/blender/editors/mesh/editmesh_select.cc). Aqui a pintura usa faces, e as regiões são componentes de um grafo de adjacência com as arestas dos contornos removidas.
+- [Embree](https://github.com/RenderKit/embree) via embreex acelera as consultas geométricas. A renderização VTK serve para exibir o modelo. A seleção não depende dos canais RGB do monitor.
 
 ## Repositórios pesquisados
 

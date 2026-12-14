@@ -1,5 +1,5 @@
 import numpy as np
-from main import QApplication, Window, STYLE, Qt
+from main import QApplication, Window, STYLE, Qt, demo
 from PySide6.QtCore import QPoint
 from PySide6.QtTest import QTest
 
@@ -9,7 +9,7 @@ w = Window()
 w.show()
 app.processEvents()
 v = w.v
-print(v.size(), len(w.m.f), np.unique(v.visible()).size)
+print(v.size(), len(w.m.f))
 w.grab().save("/tmp/rv.png")
 
 
@@ -48,5 +48,73 @@ from core import split
 
 parts = split(w.m, v.paths, np.column_stack((v.basis(), w.m.center)), 0)
 print([p.volume() for p in parts.values()])
+# A geometric change and a mask must be undone together.
+w.mode(False)
+w.load(demo(), "Teste")
+w.choose(4)
+before = len(w.m.f)
+drag((x - 50, y - 40), (x + 50, y + 40))
+after = len(w.m.f)
+assert after > before
+w.back()
+assert len(w.m.f) == before and not w.layer.marks
+w.restore(w.redo, w.undo)
+assert len(w.m.f) == after and len(w.layer.marks) == 1
+w.flip_layer()
+assert w.layer.mask(after).sum() == after - len(w.layer.marks[0].ids)
+w.back()
+w.load(demo(), "Teste")
+w.choose(1)
+w.distance.setValue(12)
+w.smooth.setChecked(False)
+
+
+def click(dx, dy):
+    QTest.mouseClick(v, Qt.LeftButton, pos=QPoint(x + dx, y + dy))
+
+
+click(-42, -40)
+click(42, -40)
+basis = v.plane.copy()
+a = v.to_world(v.nodes[0][0])
+QTest.mousePress(v, Qt.RightButton, pos=QPoint(x, y))
+QTest.mouseMove(v, QPoint(x + 45, y))
+QTest.mouseRelease(v, Qt.RightButton, pos=QPoint(x + 45, y))
+assert not np.allclose(v.basis(), basis)
+np.testing.assert_allclose(a, v.to_world(v.nodes[0][0]))
+click(25, 45)
+click(-35, 45)
+QTest.keyClick(v, Qt.Key_Return)
+assert len(w.layer.marks) == 1
+w.choose(3)
+QTest.mousePress(v, Qt.LeftButton, pos=QPoint(x - 60, y - 50))
+for dx, dy in [(70, -50), (50, 50), (-70, 50)]:
+    QTest.mouseMove(v, QPoint(x + dx, y + dy))
+QTest.mouseRelease(v, Qt.LeftButton, pos=QPoint(x - 60, y - 50))
+assert len(w.layer.marks) == 2
+w.load(demo(), "Vaso de demonstração")
+w.choose(1)
+w.space.setCurrentIndex(1)
+w.contours.setCurrentIndex(2)
+app.processEvents()
+w.slot(2)
+for z in (16, 28):
+    for i in range(12):
+        v.camera(i * np.pi / 6, 0)
+        pos = v.screen(np.array([0, z - w.m.center[2]]))
+        QTest.mouseClick(v, Qt.LeftButton, pos=QPoint(*map(int, pos)))
+    assert len(v.nodes) == 12
+    v.finish()
+assert len(w.layer.marks) == 1
+ids = w.layer.marks[0].ids
+xyz = w.m.p[w.m.f[ids]].mean(1)
+assert xyz[:, 2].min() > 15 and xyz[:, 2].max() < 29
+assert xyz[:, 1].min() < -25 and xyz[:, 1].max() > 25
+assert np.linalg.norm(xyz[:, :2], axis=1).min() > 25
+print("Faixa de 360 graus", len(ids))
+v.camera(0.3, 0.1)
+app.processEvents()
+w.grab().save("/tmp/resultado.png")
+
 w.dirty = False
 w.close()

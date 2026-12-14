@@ -82,12 +82,13 @@ def read3mf(z, choose=None):
             return cache[path]
         objs, items = {}, []
         unit = 1
+        container = None
         with z.open(files[path]) as stream:
             for event, el in ET.iterparse(stream, events=("start", "end")):
                 tag = el.tag.split("}")[-1]
                 if event == "end":
                     el.clear()
-                    if tag in ("vertex", "triangle"):
+                    if tag in ("vertex", "triangle") and container is not None:
                         container.clear()
                     continue
                 a = el.attrib

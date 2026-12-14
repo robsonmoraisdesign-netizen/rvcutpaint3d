@@ -1,0 +1,374 @@
+"""Geometric hits, projection and surface loops. No colour-buffer picking."""
+
+import numpy as np
+from embreex.rtcore_scene import EmbreeScene
+from embreex.mesh_construction import TriangleMesh
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.spatial import cKDTree
+from core import edgekeys
+
+
+class Picker:
+    def __init__(self, m):
+        self.m = m
+        # Normalise the model to keep ray precision on displaced print plates.
+        self.center = m.center.astype(float)
+        self.scale = 100 / m.size
+        self.vertices = np.ascontiguousarray(
+            (m.p - self.center) * self.scale, np.float32
+        )
+        self.scene = EmbreeScene()
+        self.triangles = TriangleMesh(self.scene, self.vertices, m.f)
+        self.centers = None
+
+    def cast(self, points, normal, details=False):
+        start = np.ascontiguousarray(points + normal * 160, dtype="f")
+        directions = np.repeat((-normal).astype("f")[None, :], len(start), axis=0)
+        return self.scene.run(start, directions, output=1 if details else None)
+
+    def hit(self, uv, basis):
+        result = self.cast(
+            (uv @ basis[:, :2].T * self.scale)[None, :], basis[:, 2], True
+        )
+        face = int(result["primID"][0])
+        if face < 0 or face >= len(self.m.f):
+            return None
+        u, v = float(result["u"][0]), float(result["v"][0])
+        weights = np.array([1 - u - v, u, v])
+        return face, weights @ self.m.p[self.m.f[face]]
+
+    def project(self, basis, mask, through=False):
+        if self.centers is None:
+            self.centers = np.empty((len(self.m.f), 3), np.float32)
+            for i in range(0, len(self.m.f), 100000):
+                f = self.m.f[i : i + 100000]
+                self.centers[i : i + len(f)] = self.vertices[f].mean(1)
+        selected = []
+        uv = basis[:, :2].astype("f") / self.scale
+        for i in range(0, len(self.centers), 131072):
+            c = self.centers[i : i + 131072]
+            j = np.flatnonzero(mask(c @ uv))
+            if len(j) and not through:
+                first = self.cast(c[j], basis[:, 2])
+                j = j[first == i + j]
+            selected.append((i + j).astype(np.int32))
+        return np.concatenate(selected)
+
+
+def join_band(a, b):
+    score = lambda path: (
+        np.linalg.norm(a[-1] - path[0]) + np.linalg.norm(a[0] - path[-1])
+    )
+    return np.vstack([a, min((b, b[::-1]), key=score)])
+
+
+def polygon_test(points, poly):
+    # Ray parity. Sort only candidate ordinates, including self-crossing polygons.
+    low, high = poly.min(0), poly.max(0)
+    result = np.zeros(len(points), bool)
+    cand = np.flatnonzero(((points >= low) & (points <= high)).all(1))
+    if not len(cand):
+        return result
+    idx = cand[np.argsort(points[cand, 1])]
+    x, y = points[idx].T
+    a, b = poly, np.roll(poly, -1, axis=0)
+    ends = np.searchsorted(y, np.stack([a[:, 1], b[:, 1]]))
+    inside = np.zeros(len(idx), bool)
+    for k in np.flatnonzero(ends[0] != ends[1]):
+        lo, hi = sorted(ends[:, k])
+        dx, dy = b[k] - a[k]
+        inside[lo:hi] ^= x[lo:hi] < a[k, 0] + (y[lo:hi] - a[k, 1]) * dx / dy
+    result[idx] = inside
+    return result
+
+
+def stroke_test(points, poly, r):
+    result = np.zeros(len(points), bool)
+    bounds = np.flatnonzero(
+        ((points >= poly.min(0) - r) & (points <= poly.max(0) + r)).all(1)
+    )
+    if not len(bounds):
+        return result
+    points = points[bounds]
+    valid = np.zeros(len(points), bool)
+    for a, b in zip(poly, np.vstack([poly[1:], poly[-1]])):
+        d = b - a
+        j = np.flatnonzero(
+            (np.abs(points[:, 0] - (a[0] + b[0]) / 2) <= abs(d[0]) / 2 + r)
+            & (np.abs(points[:, 1] - (a[1] + b[1]) / 2) <= abs(d[1]) / 2 + r)
+        )
+        if not len(j):
+            continue
+        v = points[j] - a
+        t = np.clip((v @ d) / max(d @ d, 1e-24), 0, 1)
+        e = v - d * t[:, None]
+        valid[j] |= np.einsum("ij,ij->i", e, e) <= r * r
+    result[bounds] = valid
+    return result
+
+
+def cubic(a, b, curved=True):
+    u, h = a[:2]
+    v, k = b[:2]
+    if not curved or not (h.any() or k.any()):
+        return np.array([u, v])
+    t = np.linspace(0, 1, 41)[:, None]
+    return (
+        (1 - t) ** 3 * u
+        + 3 * (1 - t) ** 2 * t * (u + h)
+        + 3 * (1 - t) * t**2 * (v - k)
+        + t**3 * v
+    )
+
+
+class Surface:
+    """Follow mesh edges near the drawn curve. Partition the dual graph at each loop."""
+
+    def __init__(self, m):
+        self.m = m
+        keys = edgekeys(m.f)
+        order = keys.argsort()
+        eq = keys[order[1:]] == keys[order[:-1]]
+        self.shared = keys[order[:-1][eq]]
+        self.fa = (order[:-1][eq] % len(m.f)).astype("i")
+        self.fb = (order[1:][eq] % len(m.f)).astype("i")
+        edges = keys[order[np.r_[True, ~eq]]]
+        self.u = (edges >> 32).astype("i")
+        self.v = (edges & 0xFFFFFFFF).astype("i")
+        self.dist = np.linalg.norm(m.p[self.u] - m.p[self.v], axis=1)
+        self.tree = cKDTree(m.p)
+        self.step = max(np.median(self.dist), m.size / 10000)
+        self.cache = {}
+
+    def vertex(self, node):
+        f = self.m.f[node[2]]
+        return int(f[np.argmin(np.linalg.norm(self.m.p[f] - node[0], axis=1))])
+
+    def segment(self, a, b, curved):
+        start, end = self.vertex(a), self.vertex(b)
+        if start == end:
+            return [start]
+        path = cubic(a, b, curved)
+        key = (start, end, path.tobytes())
+        if key in self.cache:
+            return self.cache[key]
+        # Local corridor first. Widen if the two points lie on a curved shell.
+        radius = max(np.linalg.norm(np.diff(path, axis=0), axis=1).sum(), self.step)
+        center = (a[0] + b[0]) / 2
+        for reach in [radius * 1.15 + 5 * self.step, self.m.size * 2]:
+            vertices = np.asarray(self.tree.query_ball_point(center, reach), dtype="i")
+            lookup = np.full(len(self.m.p), -1, "i")
+            lookup[vertices] = np.arange(len(vertices))
+            idx = np.flatnonzero((lookup[self.u] >= 0) & (lookup[self.v] >= 0))
+            if not len(idx):
+                continue
+            u, v = self.u[idx], self.v[idx]
+            mid = (self.m.p[u] + self.m.p[v]) * 0.5
+            if len(path) == 2:
+                d = path[1] - path[0]
+                delta = mid - path[0]
+                error = np.linalg.norm(
+                    delta - np.clip(delta @ d / max(d @ d, 1e-18), 0, 1)[:, None] * d,
+                    axis=1,
+                )
+            else:
+                error = cKDTree(path).query(mid)[0]
+            cost = self.dist[idx] * (
+                1 + np.minimum(error / max(self.step, radius / 60), 10) ** 2
+            )
+            graph = csr_matrix(
+                (cost, (lookup[u], lookup[v])), shape=(len(vertices),) * 2
+            )
+            dist, pred = dijkstra(
+                graph, indices=lookup[start], directed=False, return_predecessors=True
+            )
+            j = lookup[end]
+            if not np.isfinite(dist[j]):
+                continue
+            ids = [end]
+            while j != lookup[start]:
+                j = pred[j]
+                if j < 0:
+                    raise ValueError("Caminho interrompido.")
+                ids.append(int(vertices[j]))
+            ids.reverse()
+            if len(self.cache) > 1024:
+                self.cache.clear()
+            self.cache[key] = ids
+            return ids
+        raise ValueError(
+            "Os pontos estão em peças desconectadas. Trace na mesma malha."
+        )
+
+    def trace(self, nodes, curved, closed):
+        route = []
+        for a, b in zip(nodes, nodes[1:] + (nodes[:1] if closed else [])):
+            route.extend(self.segment(a, b, curved)[:-1])
+        route.append(self.vertex(nodes[0] if closed else nodes[-1]))
+        return np.array(route, dtype="i")
+
+    def regions(self, loops):
+        boundaries = []
+        for path in loops:
+            a, b = path[:-1].astype("int64"), path[1:].astype("int64")
+            if len(a) < 3 or path[0] != path[-1]:
+                raise ValueError(
+                    "Feche o contorno em pelo menos três vértices distintos."
+                )
+            keys, counts = np.unique(
+                (np.minimum(a, b) << 32) | np.maximum(a, b), return_counts=True
+            )
+            boundary = np.isin(self.shared, keys[counts % 2 == 1])
+            if not boundary.any():
+                raise ValueError(
+                    "Contorno sem área. Aumente o desenho ou refine a malha."
+                )
+            boundaries.append(boundary)
+        keep = ~np.logical_or.reduce(boundaries)
+        n = len(self.m.f)
+        graph = csr_matrix(
+            (np.ones(keep.sum(), np.uint8), (self.fa[keep], self.fb[keep])),
+            shape=(n, n),
+        )
+        count, labels = connected_components(graph, directed=False)
+        regions = []
+        for boundary in boundaries:
+            a, b = labels[self.fa[boundary]], labels[self.fb[boundary]]
+            if np.any(a == b):
+                raise ValueError(
+                    "O traçado não isolou a região. Aproxime os pontos ou revise as junções."
+                )
+            regions.append(np.unique(np.r_[a, b]))
+        if len(loops) == 2:
+            common = np.intersect1d(*regions)
+            if not len(common) or any(
+                len(np.setdiff1d(r, common)) == 0 for r in regions
+            ):
+                raise ValueError(
+                    "Use dois contornos separados sobre a mesma superfície."
+                )
+            included = np.isin(labels, common)
+        else:
+            # Two-colour components across the border, including self-intersections.
+            parity = {int(a[0]): 0}
+            edges = np.unique(np.column_stack([a, b]), axis=0)
+            for _ in range(len(edges) + 1):
+                old = len(parity)
+                for u, v in edges:
+                    if u in parity:
+                        parity[v] = 1 - parity[u]
+                    elif v in parity:
+                        parity[u] = 1 - parity[v]
+                if len(parity) == old:
+                    break
+            if len(parity) != len(regions[0]) or any(
+                parity[u] == parity[v] for u, v in edges
+            ):
+                raise ValueError("Contorno ambíguo. Ajuste os cruzamentos.")
+            side = np.full(count, -1, "i")
+            for k, t in parity.items():
+                side[k] = t
+            side = side[labels]
+            tri = self.m.p[self.m.f]
+            area = np.linalg.norm(
+                np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+            )
+            included = side == int(area[side == 1].sum() < area[side == 0].sum())
+        return np.flatnonzero(included).astype("i")
+
+
+def local_refine(m, basis, paths, tolerance, budget=220000):
+    """Conforming edge splits near projected contours. Keep the original for undo."""
+    from core import Model, Layer, Mark
+
+    samples = []
+    for path in paths:
+        for p, q in zip(path, np.roll(path, -1, axis=0)):
+            n = min(4096, max(1, int(np.ceil(np.linalg.norm(p - q) / tolerance))))
+            samples.append(np.linspace(p, q, n, endpoint=False))
+    if not samples:
+        return m
+    boundary = cKDTree(np.vstack(samples))
+    low = boundary.mins
+    high = boundary.maxes
+    p, f = m.p, m.f
+    parent = np.arange(len(f), dtype="i")
+    uv = (p - m.center) @ basis[:, :2].astype("f")
+    for _ in range(5):
+        candidates = []
+        for i in range(0, len(f), 100000):
+            tri = uv[f[i : i + 100000]]
+            lo, hi = tri.min(1), tri.max(1)
+            extent = (hi - lo).max(1)
+            check = np.flatnonzero(
+                (extent > tolerance) & (hi >= low).all(1) & (lo <= high).all(1)
+            )
+            if check.size:
+                d = boundary.query((lo[check] + hi[check]) * 0.5)[0]
+                candidates.append(
+                    i + check[d < 0.72 * extent[check] + 0.55 * tolerance]
+                )
+        if not candidates:
+            break
+        ids = np.concatenate(candidates)
+        if not len(ids) or len(ids) * 3 + len(f) > len(m.f) + budget:
+            break
+        marked = np.unique(edgekeys(f[ids]))
+        edge = edgekeys(f)
+        pos = np.searchsorted(marked, edge)
+        splitmask = (pos < len(marked)) & (
+            marked[np.minimum(pos, len(marked) - 1)] == edge
+        )
+        if len(f) + splitmask.sum() > len(m.f) + budget:
+            break
+        mid = (p[marked >> 32] + p[marked & 0xFFFFFFFF]) * 0.5
+        mid_idx = np.where(splitmask, pos + len(p), -1).reshape(3, -1).T.astype("i")
+        p = np.vstack([p, mid])
+        uv = np.vstack([uv, (mid - m.center) @ basis[:, :2].astype("f")])
+        flags = splitmask.reshape(3, -1).T
+        code = flags[:, 0] * 1 + flags[:, 1] * 2 + flags[:, 2] * 4
+        batches = []
+        parents = []
+        for key in range(8):
+            j = np.flatnonzero(code == key)
+            if not len(j):
+                continue
+            if key == 0:
+                batches.append(f[j])
+                parents.append(parent[j])
+                continue
+            turn = {1: 0, 2: 1, 4: 2, 3: 0, 6: 1, 5: 2, 7: 0}[key]
+            a, b, c = np.roll(f[j], -turn, axis=1).T
+            x, y, z = np.roll(mid_idx[j], -turn, axis=1).T
+            if key == 7:
+                parts = [(a, x, z), (x, b, y), (z, y, c), (x, y, z)]
+            elif key in (1, 2, 4):
+                parts = [(a, x, c), (x, b, c)]
+            else:
+                parts = [(a, x, c), (x, b, y), (x, y, c)]
+            for part in parts:
+                batches.append(np.column_stack(part))
+                parents.append(parent[j])
+        f = np.vstack(batches)
+        parent = np.concatenate(parents)
+    if f is m.f:
+        return m
+    out = Model(p, f, m.base[parent], m.colors)
+
+    def remap(ids):
+        keep = np.zeros(len(m.f), bool)
+        keep[ids] = True
+        return np.flatnonzero(keep[parent]).astype("i")
+
+    out.layers = [
+        Layer(
+            l.name,
+            l.slot,
+            l.visible,
+            [Mark(t.name, t.op, remap(t.ids)) for t in l.marks],
+        )
+        for l in m.layers
+    ]
+    out.groups = {key: remap(ids) for key, ids in m.groups.items()}
+    return out
