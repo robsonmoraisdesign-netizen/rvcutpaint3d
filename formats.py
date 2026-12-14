@@ -25,13 +25,15 @@ def polydata(m):
     return poly
 
 
-def read(path):
+def read(path, choose=None):
     ext = Path(path).suffix.lower()
     if ext == ".rvp":
         return Model.load(path)
     if ext == ".3mf":
         with ZipFile(path) as z:
-            m = read3mf(z)
+            m = read3mf(z, choose)
+            if m is None:
+                return None
     else:
         reader = vtkOBJReader() if ext == ".obj" else vtkSTLReader()
         reader.SetFileName(str(path))
@@ -52,7 +54,7 @@ def read(path):
     return m
 
 
-def read3mf(z):
+def read3mf(z, choose=None):
     files = {k.lower(): k for k in z.namelist()}
     colors = []
     if "metadata/project_settings.config" in files:
@@ -62,6 +64,15 @@ def read3mf(z):
             )[:15]
         except ValueError:
             pass
+    names, defaults = {}, {}
+    if "metadata/model_settings.config" in files:
+        config = ET.fromstring(z.read(files["metadata/model_settings.config"]))
+        for obj in config.findall("object"):
+            key = obj.get("id")
+            meta = {e.get("key"): e.get("value") for e in obj.findall("metadata")}
+            names[key] = meta.get("name", key)
+            if str(meta.get("extruder", "")).isdigit():
+                defaults[key] = max(0, int(meta["extruder"]) - 1)
     cache = {}
     ignored = 0
 
@@ -95,7 +106,7 @@ def read3mf(z):
                 elif tag == "object":
                     p, f, s, children = array("f"), array("i"), bytearray(), []
                     objs[a["id"]] = (p, f, s, children)
-                    default = int(a.get("pindex", 0))
+                    default = int(a.get("pindex", -1))
                 elif tag == "vertex":
                     p.extend([float(a[k]) * unit for k in "xyz"])
                 elif tag == "triangle":
@@ -108,7 +119,7 @@ def read3mf(z):
                         if code in CODES
                         else int(a.get("p1", default))
                     )
-                    s.append(slot if 0 <= slot < 15 else 0)
+                    s.append(slot if 0 <= slot < 15 else 255)
                 elif tag in ("item", "component"):
                     sub = next(
                         (v for k, v in a.items() if k.split("}")[-1] == "path"), None
@@ -133,7 +144,7 @@ def read3mf(z):
     pts, faces, base = [], [], []
     offset = 0
 
-    def visit(link, parent, depth):
+    def visit(link, parent, depth, fallback):
         nonlocal offset
         if depth > 32:
             raise ValueError("Referência circular em 3MF")
@@ -147,13 +158,27 @@ def read3mf(z):
             )
             ids = np.asarray(f).reshape(-1, 3) + offset
             faces.append(ids[:, ::-1] if np.linalg.det(mat[:3, :3]) < 0 else ids)
-            base.append(np.frombuffer(s, np.uint8))
+            buf = np.frombuffer(s, np.uint8).copy()
+            buf[buf == 255] = fallback if fallback < 15 else 0
+            base.append(buf)
             offset += len(p) // 3
         for c in children:
-            visit(c, mat, depth + 1)
+            visit(c, mat, depth + 1, fallback)
 
-    for item in parse("3d/3dmodel.model")[1]:
-        visit(item, np.eye(4), 0)
+    items = parse("3d/3dmodel.model")[1]
+    if choose and len(items) > 1:
+        index = choose(
+            [
+                f"{i + 1}  ·  {names.get(k, 'Objeto ' + k)}"
+                for i, (_, k, _) in enumerate(items)
+            ]
+        )
+        if index is None:
+            return None
+        if index >= 0:
+            items = [items[index]]
+    for item in items:
+        visit(item, np.eye(4), 0, defaults.get(item[1], 0))
     palette = [
         c[:7] if re.fullmatch(r"#[0-9a-fA-F]{6}", c[:7]) else "#cccccc" for c in colors
     ]
