@@ -19,6 +19,15 @@ def _dot(x, y, r=1.6):
     return f'<circle cx="{x}" cy="{y}" r="{r}" fill="COLOR" stroke="none"/>'
 
 
+def _node(x, y):
+    return _solid(f"M{x-2} {y-2}h4v4h-4Z")
+
+
+def _node_action(add):
+    arc = _line("M3 18Q5 6 17 5") + _node(3, 18) + _node(17, 5)
+    return arc + _line("M12 17H22" + ("M17 12V22" if add else ""))
+
+
 def _cube(face=None):
     # A orientação das três vistas é a mesma. A face destacada é a vista escolhida.
     faces = {
@@ -53,6 +62,36 @@ _ART = {
     ),
     "interior": _line("M7 3H16L22 11L17 20L8 22L2 13Z")
     + _solid("M9 7H14L17.5 11L14.5 16.5L9.8 17.5L6.5 12.5Z"),
+    "vectorize": _line("M3 20Q3 4 20 4")
+    + _node(3, 20)
+    + _node(8, 8)
+    + _node(20, 4)
+    + _solid("M16 9C15 11 11 14 11 17A5 5 0 0 0 21 17C21 14 17 11 16 9Z"),
+    "show_all": _line(
+        "M2 14C7 6 17 6 22 14C17 22 7 22 2 14ZM5 6L3 4M12 4V2M19 6L21 4"
+    )
+    + _dot(12, 14, 3.2),
+    "isolate_color": _line("M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16")
+    + _dot(12, 12, 4.4),
+    "node_edit": _line("M3 17Q5 4 18 4")
+    + _node(3, 17)
+    + _node(18, 4)
+    + _solid("M10 10L22 15L17.5 16.5L21 20L19 22L15.5 18.5L14 23Z"),
+    "node_add": _node_action(True),
+    "node_remove": _node_action(False),
+    "node_smooth": _line("M3 18C14 18 10 6 21 6")
+    + _node(12, 12)
+    + _dot(3, 18)
+    + _dot(21, 6),
+    "node_corner": _line("M3 18L12 5L21 18")
+    + _node(12, 5)
+    + _dot(3, 18)
+    + _dot(21, 18),
+    "node_break": _line("M3 19L8 8M16 8L21 19")
+    + _node(8, 8)
+    + _node(16, 8)
+    + _dot(3, 19)
+    + _dot(21, 19),
     "open": _line("M2 19V6Q2 4 4 4H9L12 7H19Q21 7 21 9M2 19L5.5 10H22L19 19Z"),
     "save": _line(
         "M3 4Q3 3 4 3H16L21 8V20Q21 21 20 21H4Q3 21 3 20ZM7 3V9H15V3M7 21V14H17V21"
@@ -125,6 +164,12 @@ def _render(name, color, size):
             renderer.render(painter)
         bitmap.setDevicePixelRatio(scale)
         result.addPixmap(bitmap)
+        # Evita a conversão automática para cinza claro em temas escuros.
+        muted = bitmap.copy()
+        with QPainter(muted) as painter:
+            painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            painter.fillRect(0, 0, size, size, QColor("#918BA7"))
+        result.addPixmap(muted, QIcon.Disabled)
     return result
 
 

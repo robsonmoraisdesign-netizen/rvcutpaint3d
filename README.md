@@ -1,8 +1,16 @@
-# RV PaintCut 3D 0.3
+# RV PaintCut 3D 0.4
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
-## Versão 0.3
+## Pintura e curvas na versão 0.4
+
+1. Abra o 3MF e enquadre os detalhes que deseja editar. A lista lateral mostra cada filamento, código de cor e número de faces, incluindo filamentos sem uso. Selecione a cor do próximo traço ou use **Destacar cor** para atenuar as outras. O pincel tem diâmetro em mm. Ao mudar de cor com uma camada já pintada, a próxima marca aditiva cria uma camada.
+2. Escolha **Vetorizar cor** para abrir o editor ou **Vetorizar cores visíveis** para criar uma camada por filamento visível na vista atual. A segunda opção preserva as faces e as cores até a primeira edição. Selecione a camada e escolha **Editar nós**. A lista de cores seleciona o vetor mais alto dessa cor quando houver vários.
+3. Mova os nós ou as alças. Shift ao arrastar cria duas alças. Dê dois cliques sobre uma curva para inserir um nó. Delete remove o nó selecionado. Use a roda para zoom, o botão direito para deslocamento, Ctrl+Z para desfazer e **Selecionar ilha** para trocar de contorno. Confirme em **Aplicar**. Salve em RVP para reabrir a projeção e as alças. O 3MF exportado recebe cores por face.
+4. Em um modelo oco, gire antes de vetorizar outra vista. O editor lê a primeira interseção por pixel e simplifica o limite. Detalhes menores que poucos pixels podem sumir. Cada camada guarda a vista e o contorno inicial, e aplica a diferença de área com as curvas editadas. Ao encolher, a cor de reposição vem da vizinha mais próxima na projeção. Essa aproximação pode escolher outra peça próxima. Confira o resultado em 3D e use Ctrl+Z para voltar.
+5. Cada vista é independente. Bordas de duas camadas não estão vinculadas. Ocultar uma camada vetorial oculta suas correções e preserva a pintura de origem. O refinamento das edições acrescenta até 90 mil faces antes de atingir o limite de 2 milhões para iniciar o refinamento. A edição usa até 6 milhões de pixels e 1.500 contornos por cor. Em modelos grandes aproxime a região de interesse.
+
+## Interface
 
 A janela, a abertura e o ícone usam a marca RV PaintCut 3D. Pressione **F1** para ver os exemplos de pintura, contornos, corte e navegação. A aba **Camadas** controla a ordem e a visibilidade. **Marcas** permite transferir ou excluir um desenho e refinar a malha. **Grupos** guarda uma seleção para reutilização. Os desenhos ativos são preservados ao repetir um clique na ferramenta ou cancelar a mudança de modo.
 
@@ -34,10 +42,10 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 1. Abra STL, OBJ ou 3MF. Para 3MF com vários itens de construção, selecione uma peça ou o conjunto. O vaso inicial permite praticar sem importar arquivos.
 2. Gire com o botão direito, aproxime com a roda e desloque com o botão central. A projeção é ortográfica.
-3. Crie uma camada, escolha **Elipse** e arraste segurando Shift. Repita para criar vários círculos. Clique em um filamento para recolorir o grupo inteiro. Editar cor muda o filamento em todas as camadas que o utilizam.
+3. Crie uma camada, escolha **Elipse** e arraste segurando Shift. Repita para criar vários círculos. Escolha outro filamento e use **Recolorir camada** para alterar o grupo inteiro. Editar cor muda o filamento em todas as camadas que o utilizam.
 4. No laço livre, solte o mouse para aplicar a cor. Use **Mover para…** para transferir uma marcação. A camada no topo prevalece. O quadrado junto ao nome alterna sua visibilidade. A subtração afeta só a camada atual. Alt subtrai durante pinceladas. A opção Alternar interior inverte a seleção onde houver sobreposição.
 5. Na **Caneta**, clique em cada vértice. Em **Bézier**, arraste para definir a tangente. Mova os nós e as alças antes de concluir. Use Shift para mover o primeiro nó sem fechar o traçado. Enter conclui, Backspace remove um ponto e Esc cancela. O preenchimento usa a regra par-ímpar, inclusive em cruzamentos.
-6. **Preencher** percorre faces ligadas por arestas até o limite de ângulo entre vizinhas. Em **Interior**, desenhe primeiro uma borda contínua com o pincel na camada ativa e clique dentro. A seleção pode escapar por falhas na borda. Ctrl+Z desfaz e Ctrl+Y refaz.
+6. **Preencher** percorre faces da mesma cor ligadas por arestas até o limite de ângulo entre vizinhas. Em **Interior**, desenhe primeiro uma borda contínua com o pincel na camada ativa e clique dentro. A seleção pode escapar por falhas na borda. Ctrl+Z desfaz e Ctrl+Y refaz.
 7. **Salvar projeto** guarda geometria, cores, camadas e máscaras por face em .rvp. **Exportar 3MF** grava a pintura visível. Confirme as atribuições no fatiador antes de imprimir.
 
 ## Separar o meio
@@ -46,13 +54,13 @@ Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda p
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.3
+## Limites da versão 0.4
 
-- Ao concluir, as curvas viram máscaras de faces. Os nós vetoriais e os traçados temporários de corte não ficam no projeto. Os grupos guardam faces, sem pesos por vértice.
-- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. Não se aplica ao pincel nem ao Snap. Desfazer reverte a pintura e esse refinamento juntos.
-- O Snap usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada.
+- Ao concluir, as curvas viram máscaras de faces. O RVP guarda os nós das camadas vetorizadas. Os pontos originais das canetas comuns e os cortes temporários não ficam no projeto. Os grupos guardam faces, sem pesos por vértice.
+- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. O pincel usa até 12 passagens e 160 mil faces novas. O Snap continua seguindo as arestas. Desfazer reverte a pintura e esse refinamento juntos.
+- O Snap usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada.
 - A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.
-- O 3MF suporta até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.
+- O leitor e o gravador 3MF desta versão aceitam até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.
 - Abertura, exportação e operações geométricas podem bloquear a janela durante o cálculo. Trabalhe com cópias e salve antes de operações grandes. OBJ importa geometria, sem MTL.
 
 ## Verificação

@@ -23,7 +23,7 @@ QPushButton#tool {text-align:left;padding:7px 10px;}
 QPushButton#primary {background:#7035E8;color:white;font-weight:600;border:1px solid #9066F0;padding:8px 12px;}
 QPushButton#primary:hover {background:#8147F8;}
 QPushButton:disabled,QPushButton#primary:disabled,QComboBox:disabled,QSpinBox:disabled {background:#211F30;color:#918BA7;border:1px solid #322F42;}
-QPushButton:focus,QComboBox:focus,QSpinBox:focus,QListWidget:focus,QCheckBox:focus {border:1px solid #D3BAFF;}
+QPushButton#primary:focus,QPushButton:focus,QComboBox:focus,QSpinBox:focus,QListWidget:focus,QCheckBox:focus {border:1px solid #D3BAFF;}
 QListWidget {background:#171523;border:1px solid #38334C;border-radius:7px;outline:none;padding:2px;}
 QListWidget::item {padding:6px;border-radius:4px;}
 QListWidget::item:selected {background:#423464;color:#FFFFFF;}
@@ -31,7 +31,7 @@ QCheckBox {padding:3px 0;spacing:6px;}
 QCheckBox:disabled {color:#9C97AD;}
 QScrollArea {border:0;}
 QScrollBar:vertical {background:#191727;width:8px;}
-QScrollBar::handle:vertical {background:#544E70;border-radius:4px;min-height:30px;}
+QScrollBar::handle:vertical {background:#847BA1;border-radius:4px;min-height:30px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
 QTabWidget::pane {border:0;}
 QTabBar::tab {color:#C1BCD5;padding:8px 11px;border-bottom:2px solid #343045;}
@@ -64,7 +64,7 @@ def splash():
     p.drawPixmap(64, 48, render_svg("logo.svg", 372, 71))
     p.setPen(QColor("#BEB5DC"))
     p.drawText(74, 164, "Iniciando o editor 3D…")
-    p.drawText(386, 164, "0.3")
+    p.drawText(386, 164, "0.4")
     p.end()
     return QSplashScreen(pix)
 

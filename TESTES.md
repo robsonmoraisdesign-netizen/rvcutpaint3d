@@ -27,3 +27,20 @@ A revisão independente reproduziu a perda da cópia anterior quando a gravaçã
 O protótipo em kernel classifica pontos pelo interior de um polígono com a regra par-ímpar. Os dois testes Rust e a comparação de 3.072 pontos em WebAssembly passaram. A função de produção continua em Python e NumPy. Resultados equivalentes nesse conjunto não garantem equivalência numérica em todos os contornos.
 
 A validação automatizada foi realizada no Linux. Permanecem pendentes o ensaio manual no Windows e a importação no Bambu Studio. Os leitores de arquivos locais ainda não impõem um orçamento completo de descompressão. Antes de aceitar uploads em um serviço, planeje isolamento, cotas, validação do conteúdo e descarte de temporários.
+
+## Registro da versão 0.4
+
+Em Linux com QT_QPA_PLATFORM=offscreen, execute também:
+
+```sh
+python -m unittest tests test_paint test_palette qa_regression test_brush test_ui test_vectors
+python gui_test.py
+```
+
+Os 32 testes e a integração gráfica passaram. A revisão de importação encontrou uma troca de cores entre recursos com índices iguais em 3MF. Agora cada recurso é resolvido pelo arquivo, pid e índice. Um conjunto de 1.120.124 faces apresentou as 12 cores na projeção de teste. Verifique índices, gradientes e avisos ao ultrapassar 15 filamentos.
+
+No vaso, um arraste seguido de reabertura, giro e nova edição manteve a camada oculta quando solicitado. Duas confirmações sem alteração mantiveram 184.132 faces e não acrescentaram histórico. A primeira implementação refinava a malha novamente a cada confirmação. O teste de persistência cobre RVP, cores em 3MF, furos, ilhas e verso.
+
+Para repetir o teste de Snap, use um contorno com 12 nós em torno do gargalo a 52 mm, girando o vaso. A revisão encontrou 36.864 faces na prévia. Clique no lado oposto a 54 mm e confira 49.152 faces selecionadas. Enter aplicou a região e Esc cancelou no segundo ensaio.
+
+A edição é uma projeção ortográfica por vista. Confira em especial peças sobrepostas e regiões estreitas ao encolher uma borda. Pendente execução no Windows e no fatiador. O pacote portátil reaproveita o runtime Win64 da versão anterior.

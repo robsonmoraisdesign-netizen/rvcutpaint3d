@@ -21,7 +21,11 @@ _PAGES = (
         (
             (
                 "Escolha a camada e o filamento",
-                "Crie uma camada para os detalhes. Escolha a cor e desenhe várias formas na mesma camada. Clique em outro filamento para recolorir todas de uma vez.",
+                "Crie uma camada para os detalhes. Escolha a cor e desenhe várias formas na mesma camada. A lista escolhe a próxima cor. Use Recolorir camada para recolorir as marcas de uma camada comum.",
+            ),
+            (
+                "Editar uma borda como curva",
+                "Enquadre a região e clique em Vetorizar cor ou Vetorizar cores visíveis. Para voltar, dê dois cliques na camada vetorial. Arraste os nós e alças. Shift ao arrastar cria alças, clique duplo na linha insere um nó e Delete o remove. Salve em RVP. A projeção vale para o que aparece nessa vista. Cada edição calcula a diferença com o contorno inicial e, ao encolher, usa a cor vizinha visível mais próxima.",
             ),
             (
                 "Pincel, laço e formas",
@@ -29,7 +33,7 @@ _PAGES = (
             ),
             (
                 "Preencher ou Interior",
-                "Preencher segue faces vizinhas até o limite de ângulo. Para usar Interior, desenhe uma borda contínua com o pincel na camada ativa e clique dentro dela.",
+                "Preencher segue faces vizinhas da mesma cor até o limite de ângulo. Para usar Interior, desenhe uma borda contínua com o pincel na camada ativa e clique dentro dela.",
             ),
             (
                 "Reutilize uma seleção",

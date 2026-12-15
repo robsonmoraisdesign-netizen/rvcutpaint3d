@@ -21,6 +21,7 @@ from painting import (
     join_band,
     cubic,
     local_refine,
+    refine_stroke,
 )
 
 left, right = Qt.LeftButton, Qt.RightButton
@@ -69,7 +70,8 @@ class View(QWidget):
         self.nodes = []
         self.paths = []
         self.drag = None
-        self.brush = 30
+        self.brush_mm = 4.0
+        self.isolated = None
         self.through = False
         self.cursorpos = None
         self.img = None
@@ -83,9 +85,11 @@ class View(QWidget):
         self.adaptive = True
         self.prepared = None
         self.surface = None
+        self.review = None
         self.feedback = QColor("#12B294")
 
     def load(self, m, fit=True):
+        self.review = None
         self.m = m
         self.prepared = None
         self.poly = polydata(m)
@@ -99,10 +103,26 @@ class View(QWidget):
             self.pan = np.zeros(2)
         self.recolor()
 
+    def review_side(self, opposite=False):
+        ids, alt, subtract = self.review
+        if opposite:
+            ids, alt = alt, ids
+            self.review = (ids, alt, subtract)
+        self.recolor()
+        self.notice.emit(
+            "Prévia da região · clique no outro lado para trocar · Enter aplica · Esc cancela."
+        )
+        self.changed.emit()
+
     def recolor(self):
         self.rgb = np.array([QColor(c).getRgb()[:3] for c in self.m.colors], np.uint8)[
             self.m.slots()
         ]
+        if self.isolated is not None:
+            self.rgb[self.m.slots() != self.isolated] = [64, 61, 78]
+        if self.review is not None:
+            ids = self.review[0]
+            self.rgb[ids] = self.rgb[ids] * 0.23 + np.array([255, 193, 66]) * 0.77
         self.render()
 
     def basis(self):
@@ -112,6 +132,10 @@ class View(QWidget):
             [math.sin(y) * math.cos(p), -math.cos(y) * math.cos(p), math.sin(p)]
         )
         return np.column_stack((x, np.cross(z, x), z))
+
+    @property
+    def brush(self):
+        return self.brush_mm / self.factor()
 
     def factor(self):
         return self.m.size * 1.02 / min(self.width(), self.height()) / self.mag
@@ -191,7 +215,13 @@ class View(QWidget):
         self.pending = []
         self.reset()
 
+    def end_review(self):
+        if self.review is not None:
+            self.review = None
+            self.recolor()
+
     def reset(self):
+        self.end_review()
         self.nodes = []
         self.drag = None
         if not self.pending:
@@ -205,6 +235,7 @@ class View(QWidget):
         self.notice.emit("Traçado cancelado.")
 
     def undo_point(self):
+        self.end_review()
         if self.nodes:
             self.nodes.pop()
         elif self.pending:
@@ -304,7 +335,11 @@ class View(QWidget):
                 self.outline(painter, self.project(line), QColor("#ffb364"), False, 3)
             if self.nodes:
                 pts = self.points(self.nodes, self.closed())
-                if self.anchored and len(self.nodes) >= 2 and not self.drag:
+                if (
+                    self.anchored
+                    and len(self.nodes) >= 2
+                    and (not self.drag or self.drag[0] != "edit")
+                ):
                     try:
                         pts = self.m.p[
                             self.topology().trace(
@@ -354,6 +389,13 @@ class View(QWidget):
         return self.surface
 
     def finish(self, subtract=False):
+        if self.review is not None:
+            ids, _, subtract = self.review
+            self.review = None
+            self.selected.emit(ids, subtract)
+            self.reset()
+            self.recolor()
+            return
         if not self.nodes:
             return
         closed = self.closed()
@@ -407,7 +449,17 @@ class View(QWidget):
                             dtype="i",
                         )
                     ]
-                ids = self.topology().regions(paths)
+                surface = self.topology()
+                ids = surface.regions(paths)
+                if (
+                    not self.multi
+                    and not self.invert
+                    and len(ids)
+                    and len(ids) >= len(self.m.f) * 0.2
+                ):
+                    self.review = (ids, surface.other_side, subtract)
+                    self.review_side()
+                    return
             else:
                 if self.multi == 1:
                     ps = join_band(np.asarray(self.pending), ps)
@@ -420,7 +472,18 @@ class View(QWidget):
                 else:
                     mask = lambda uv: polygon_test(uv, ps)
                 picker = self.picker
-                if self.adaptive and self.tool != 0 and len(self.m.f) < 2000000:
+                if self.adaptive and self.tool == 0 and len(self.m.f) < 2000000:
+                    refined = refine_stroke(
+                        self.m,
+                        self.plane,
+                        ps,
+                        radius,
+                        max(self.factor(), self.m.size / 6000),
+                    )
+                    if refined is not self.m:
+                        self.prepared = refined
+                        picker = Picker(refined)
+                elif self.adaptive and len(self.m.f) < 2000000:
                     paths = [ps, first] if self.multi == 2 else [ps]
                     refined = local_refine(
                         self.m,
@@ -459,6 +522,11 @@ class View(QWidget):
             if e.button() == right and self.cut >= 0 and (self.nodes or self.paths):
                 return self.notice.emit("A vista fica fixa durante o corte.")
             self.drag = ("rotate" if e.button() == right else "pan", pos)
+            return
+        if self.review is not None:
+            hit = self.picker.hit(self.local(pos), self.basis())
+            if hit is not None and hit[0] in self.review[1]:
+                self.review_side(True)
             return
         if self.cut >= 0 and len(self.paths) >= 2:
             return self.notice.emit("Dois contornos prontos.")
@@ -573,5 +641,5 @@ class View(QWidget):
         self.update()
 
     def mouseDoubleClickEvent(self, e):
-        if e.button() == left and self.tool in (1, 2):
+        if self.review is None and e.button() == left and self.tool in (1, 2):
             self.finish()

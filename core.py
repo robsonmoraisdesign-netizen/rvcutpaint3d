@@ -25,6 +25,9 @@ class Layer:
     visible: bool = True
     marks: list = field(default_factory=list)
 
+    vector: dict | None = None
+    under: list = field(default_factory=list)
+
     def mask(self, n):
         a = np.zeros(n, bool)
         for m in self.marks:
@@ -72,6 +75,8 @@ class Model:
         s[s >= len(self.colors)] = 0
         for l in self.layers:
             if l.visible:
+                for patch in l.under:
+                    s[patch.ids] = patch.op
                 s[l.mask(len(s))] = l.slot
         return s
 
@@ -86,7 +91,7 @@ class Model:
         faces = np.column_stack((a, x, z, x, b, y, z, y, c, x, y, z)).reshape(-1, 3)
         pts = np.vstack((self.p, mid))
         for l in self.layers:
-            for m in l.marks:
+            for m in l.marks + l.under:
                 m.ids = (4 * m.ids[:, None] + np.arange(4, dtype=np.int32)).ravel()
         self.groups = {
             k: (4 * ids[:, None] + np.arange(4, dtype=np.int32)).ravel()
@@ -131,6 +136,11 @@ class Model:
                 key = f"m{i}_{j}"
                 arrays[key] = m.ids
                 marks.append([m.name, m.op, key])
+            if l.vector is not None:
+                arrays[f"vector_{i}"] = json.dumps(l.vector, allow_nan=False)
+                arrays[f"under_{i}"] = np.array([t.op for t in l.under], dtype="i")
+                for j, t in enumerate(l.under):
+                    arrays[f"patch_{i}_{j}"] = t.ids
             layers.append([l.name, l.slot, l.visible, marks])
         arrays["group_names"] = json.dumps(list(self.groups))
         for i, ids in enumerate(self.groups.values()):
@@ -177,7 +187,32 @@ class Model:
                 type(l.slot) != int or not 0 <= l.slot < len(colors) for l in m.layers
             ):
                 raise ValueError("Projeto inválido")
-            for layer in m.layers:
+            for i, layer in enumerate(m.layers):
+                if f"vector_{i}" in z:
+                    from vectors import validate
+
+                    layer.vector = json.loads(str(z[f"vector_{i}"]))
+                    validate(layer.vector)
+                    slots = z[f"under_{i}"]
+                    if (
+                        slots.ndim != 1
+                        or slots.dtype.kind not in "iu"
+                        or len(slots) > len(colors)
+                    ):
+                        raise ValueError("Cores de fundo inválidas.")
+                    for j, s in enumerate(slots):
+                        ids = z[f"patch_{i}_{j}"]
+                        if (
+                            not 0 <= s < len(colors)
+                            or ids.ndim != 1
+                            or ids.dtype.kind not in "iu"
+                            or np.any(ids < 0)
+                            or np.any(ids >= len(f))
+                        ):
+                            raise ValueError("Fundo vetorial inválido.")
+                        layer.under.append(
+                            Mark("Repor vizinha", int(s), ids.astype("i"))
+                        )
                 if (
                     not isinstance(layer.name, str)
                     or type(layer.slot) != int

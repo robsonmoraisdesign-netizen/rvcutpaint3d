@@ -58,13 +58,54 @@ def read(path, choose=None):
 def read3mf(z, choose=None):
     files = {k.lower(): k for k in z.namelist()}
     colors = []
+    warnings = set()
+
+    def rgb(value):
+        if isinstance(value, str) and re.fullmatch(
+            r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?", value
+        ):
+            return value[:7]
+        warnings.add("Cores inválidas foram substituídas por cinza.")
+        return "#cccccc"
+
+    limit_warning = (
+        "Limite de 15 filamentos. Faces de cores excedentes usam o filamento padrão."
+    )
     if "metadata/project_settings.config" in files:
         try:
-            colors = json.loads(z.read(files["metadata/project_settings.config"])).get(
-                "filament_colour", []
-            )[:15]
+            settings = json.loads(z.read(files["metadata/project_settings.config"]))
+            palette = (
+                settings.get("filament_colour", [])
+                if isinstance(settings, dict)
+                else None
+            )
+            if not isinstance(palette, list):
+                raise ValueError
+            if len(palette) > 15:
+                warnings.add(limit_warning)
+            # Filament numbers are positional, even if two spools have the same RGB.
+            colors = [rgb(c) for c in palette[:15]]
         except ValueError:
-            pass
+            warnings.add("Não foi possível ler a paleta de filamentos.")
+
+    slots_by_rgb = {}
+    for i, color in enumerate(colors):
+        slots_by_rgb.setdefault(color.lower(), i)
+
+    def register(value, index):
+        color = rgb(value)
+        key = color.lower()
+        if index < len(colors) and colors[index].lower() == key:
+            return index
+        if key in slots_by_rgb:
+            return slots_by_rgb[key]
+        if len(colors) >= 15:
+            warnings.add(limit_warning)
+            return 255
+        slots_by_rgb[key] = len(colors)
+        colors.append(color)
+        return len(colors) - 1
+
     names, defaults = {}, {}
     if "metadata/model_settings.config" in files:
         config = ET.fromstring(z.read(files["metadata/model_settings.config"]))
@@ -82,12 +123,18 @@ def read3mf(z, choose=None):
         if path in cache:
             return cache[path]
         objs, items = {}, []
+        # 3MF resource IDs are scoped to one model part. The same pid in
+        # another component file may refer to a completely different palette.
+        groups = {}
+        group = None
         unit = 1
         container = None
         with z.open(files[path]) as stream:
             for event, el in ET.iterparse(stream, events=("start", "end")):
                 tag = el.tag.split("}")[-1]
                 if event == "end":
+                    if tag in ("basematerials", "colorgroup"):
+                        group = None
                     el.clear()
                     if tag in ("vertex", "triangle") and container is not None:
                         container.clear()
@@ -103,25 +150,49 @@ def read3mf(z, choose=None):
                         "centimeter": 10,
                         "micron": 0.001,
                     }.get(a.get("unit"), 1)
-                elif tag == "base" and "metadata/project_settings.config" not in files:
-                    colors.append(a.get("displaycolor", "#eeeeee")[:7])
+                elif tag in ("basematerials", "colorgroup"):
+                    group = groups[a["id"]] = bytearray()
+                elif tag in ("base", "color") and group is not None:
+                    attr = "displaycolor" if tag == "base" else "color"
+                    group.append(register(a.get(attr), len(group)))
                 elif tag == "object":
                     p, f, s, children = array("f"), array("i"), bytearray(), []
                     objs[a["id"]] = (p, f, s, children)
-                    default = int(a.get("pindex", -1))
+                    default_pid = a.get("pid")
+                    default = int(a.get("pindex", 0 if default_pid else -1))
                 elif tag == "vertex":
                     p.extend([float(a[k]) * unit for k in "xyz"])
                 elif tag == "triangle":
                     f.extend([int(a[k]) for k in ("v1", "v2", "v3")])
                     code = a.get("paint_color", "").upper()
-                    if code and code not in CODES:
-                        ignored += 1
-                    slot = (
-                        CODES.index(code)
-                        if code in CODES
-                        else int(a.get("p1", default))
-                    )
-                    s.append(slot if 0 <= slot < 15 else 255)
+                    if code in CODES:
+                        slot = CODES.index(code)
+                    else:
+                        if code:
+                            ignored += 1
+                        pid = a.get("pid", default_pid)
+                        idx = int(a.get("p1", default))
+                        if ("p2" in a and int(a["p2"]) != idx) or (
+                            "p3" in a and int(a["p3"]) != idx
+                        ):
+                            warnings.add(
+                                "Em faces com gradientes foi usada a primeira cor."
+                            )
+                        if pid is None:
+                            # Legacy files may contain a bare filament index.
+                            if idx >= 15:
+                                warnings.add(limit_warning)
+                            slot = idx if 0 <= idx < 15 else 255
+                        else:
+                            table = groups.get(pid, ())
+                            if 0 <= idx < len(table):
+                                slot = table[idx]
+                            else:
+                                warnings.add(
+                                    "Algumas referências de material não foram reconhecidas e usam o filamento padrão."
+                                )
+                                slot = 255
+                    s.append(slot)
                 elif tag in ("item", "component"):
                     sub = next(
                         (v for k, v in a.items() if k.split("}")[-1] == "path"), None
@@ -164,6 +235,8 @@ def read3mf(z, choose=None):
             ids = local + offset
             faces.append(ids[:, ::-1] if np.linalg.det(mat[:3, :3]) < 0 else ids)
             buf = np.frombuffer(s, np.uint8).copy()
+            if fallback >= 15 and np.any(buf == 255):
+                warnings.add(limit_warning)
             buf[buf == 255] = fallback if fallback < 15 else 0
             base.append(buf)
             offset += len(p) // 3
@@ -184,12 +257,12 @@ def read3mf(z, choose=None):
             items = [items[index]]
     for item in items:
         visit(item, np.eye(4), 0, defaults.get(item[1], 0))
-    palette = [
-        c[:7] if re.fullmatch(r"#[0-9a-fA-F]{6}", c[:7]) else "#cccccc" for c in colors
-    ]
-    m = Model(np.vstack(pts), np.vstack(faces), np.concatenate(base), palette)
+    m = Model(np.vstack(pts), np.vstack(faces), np.concatenate(base), colors)
     if ignored:
-        m.warning = f"{ignored} faces com codificação de pintura não reconhecida receberam a cor base."
+        warnings.add(
+            f"{ignored} faces com codificação de pintura não reconhecida receberam a cor base."
+        )
+    m.warning = " ".join(sorted(warnings))
     return m
 
 

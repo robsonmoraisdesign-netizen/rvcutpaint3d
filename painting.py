@@ -275,13 +275,12 @@ class Surface:
                 np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
             )
             included = side == int(area[side == 1].sum() < area[side == 0].sum())
+            self.other_side = np.flatnonzero((side >= 0) & ~included).astype("i")
         return np.flatnonzero(included).astype("i")
 
 
 def local_refine(m, basis, paths, tolerance, budget=220000):
     """Conforming edge splits near projected contours. Keep the original for undo."""
-    from core import Model, Layer, Mark
-
     samples = []
     for path in paths:
         for p, q in zip(path, np.roll(path, -1, axis=0)):
@@ -289,13 +288,62 @@ def local_refine(m, basis, paths, tolerance, budget=220000):
             samples.append(np.linspace(p, q, n, endpoint=False))
     if not samples:
         return m
-    boundary = cKDTree(np.vstack(samples))
-    low = boundary.mins
-    high = boundary.maxes
+    return _refine_near(m, basis, cKDTree(np.vstack(samples)), tolerance, budget)
+
+
+def refine_stroke(m, basis, ps, radius, tolerance, budget=160000):
+    """Refine only near the outline of a projected open stroke, including its caps."""
+    ps = np.asarray(ps, dtype=float)
+    if not ps.size or budget < 1:
+        return m
+    if (
+        ps.ndim != 2
+        or ps.shape[1] != 2
+        or not np.isfinite(ps).all()
+        or not np.isfinite([radius, tolerance]).all()
+        or min(radius, tolerance) <= 0
+    ):
+        raise ValueError("Traço, raio ou precisão do pincel inválidos.")
+
+    # Limit both the sampling cost and the number of generated faces. The
+    # maximum actual sample interval bounds the distance error at sharp turns.
+    limit = 120000
+    if len(ps) > limit:
+        raise ValueError("Traço muito longo. Desenhe em partes menores.")
+    # Midpoints must remain distinguishable even on displaced print plates.
+    resolution = np.spacing(np.float32(np.abs(m.center).max() + m.size))
+    tolerance = max(min(tolerance, radius / 5), m.size * 1e-6, 4 * resolution)
+    delta = np.diff(ps, axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    samples = ps
+    padding = 0.0
+    if lengths.size and lengths.max() > 0:
+        step = max(tolerance, lengths.sum() / max(1, limit - len(ps)))
+        counts = np.maximum(1, np.ceil(lengths / step).astype("i"))
+        starts = np.cumsum(counts) - counts
+        i = np.repeat(np.arange(len(counts)), counts)
+        t = (np.arange(len(i)) - starts[i]) / counts[i]
+        samples = np.vstack((ps[i] + t[:, None] * delta[i], ps[-1]))
+        padding = 0.5 * (lengths / counts).max()
+    return _refine_near(
+        m, basis, cKDTree(samples), tolerance, budget, radius, padding, rounds=12
+    )
+
+
+def _refine_near(
+    m, basis, boundary, tolerance, budget, radius=0.0, padding=None, rounds=5
+):
+    """Conforming subdivision of faces near an offset of a sampled path."""
+    from core import Model, Layer, Mark
+
+    if padding is None:
+        padding = 0.55 * tolerance
+    low = boundary.mins - radius
+    high = boundary.maxes + radius
     p, f = m.p, m.f
     parent = np.arange(len(f), dtype="i")
     uv = (p - m.center) @ basis[:, :2].astype("f")
-    for _ in range(5):
+    for _ in range(rounds):
         candidates = []
         for i in range(0, len(f), 100000):
             tri = uv[f[i : i + 100000]]
@@ -306,15 +354,24 @@ def local_refine(m, basis, paths, tolerance, budget=220000):
             )
             if check.size:
                 d = boundary.query((lo[check] + hi[check]) * 0.5)[0]
+                # Distance to the centreline changes by at most the half
+                # diagonal within this box. Ignore solid interiors and voids.
+                reach = 0.72 * extent[check]
                 candidates.append(
-                    i + check[d < 0.72 * extent[check] + 0.55 * tolerance]
+                    i + check[(d >= radius - reach) & (d <= radius + reach + padding)]
                 )
         if not candidates:
             break
         ids = np.concatenate(candidates)
         if not len(ids) or len(ids) * 3 + len(f) > len(m.f) + budget:
             break
-        marked = np.unique(edgekeys(f[ids]))
+        keys = edgekeys(f[ids])
+        if radius:
+            # Avoid quartering every slender triangle. Split long edges first.
+            tri = uv[f[ids]]
+            spans = np.abs(tri - np.roll(tri, -1, axis=1)).max(2)
+            keys = keys[(spans > 0.55 * spans.max(1)[:, None]).T.ravel()]
+        marked = np.unique(keys)
         edge = edgekeys(f)
         pos = np.searchsorted(marked, edge)
         splitmask = (pos < len(marked)) & (
@@ -322,7 +379,10 @@ def local_refine(m, basis, paths, tolerance, budget=220000):
         )
         if len(f) + splitmask.sum() > len(m.f) + budget:
             break
-        mid = (p[marked >> 32] + p[marked & 0xFFFFFFFF]) * 0.5
+        a, b = p[marked >> 32], p[marked & 0xFFFFFFFF]
+        mid = (a + b) * 0.5
+        if (mid == a).all(1).any() or (mid == b).all(1).any():
+            break
         mid_idx = np.where(splitmask, pos + len(p), -1).reshape(3, -1).T.astype("i")
         p = np.vstack([p, mid])
         uv = np.vstack([uv, (mid - m.center) @ basis[:, :2].astype("f")])
@@ -355,6 +415,7 @@ def local_refine(m, basis, paths, tolerance, budget=220000):
     if f is m.f:
         return m
     out = Model(p, f, m.base[parent], m.colors)
+    out.warning = m.warning
 
     def remap(ids):
         keep = np.zeros(len(m.f), bool)
@@ -367,6 +428,8 @@ def local_refine(m, basis, paths, tolerance, budget=220000):
             l.slot,
             l.visible,
             [Mark(t.name, t.op, remap(t.ids)) for t in l.marks],
+            l.vector,
+            [Mark(t.name, t.op, remap(t.ids)) for t in l.under],
         )
         for l in m.layers
     ]
