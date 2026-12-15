@@ -27,6 +27,9 @@ class Layer:
 
     vector: dict | None = None
     under: list = field(default_factory=list)
+    folder: str = ""
+    filled: bool = True
+    origin: bool = False
 
     def mask(self, n):
         a = np.zeros(n, bool)
@@ -36,6 +39,123 @@ class Layer:
             else:
                 a[m.ids] = m.op == 0
         return a
+
+
+MAX_SURFACE_NODES = 500_000
+
+
+def _folder_options(folders, options, layer_count, native):
+    if (
+        type(native) is not bool
+        or not isinstance(folders, list)
+        or any(not isinstance(name, str) or not name.strip() for name in folders)
+        or len(set(folders)) != len(folders)
+        or not isinstance(options, list)
+        or len(options) != layer_count
+    ):
+        raise ValueError("Pastas de camadas inválidas.")
+    valid = set(folders) | {""}
+    for item in options:
+        if (
+            not isinstance(item, list)
+            or len(item) != 3
+            or not isinstance(item[0], str)
+            or item[0] not in valid
+            or type(item[1]) is not bool
+            or type(item[2]) is not bool
+        ):
+            raise ValueError("Pasta ou preenchimento de camada inválido.")
+
+
+def _save_vector(arrays, i, doc, budget):
+    if not isinstance(doc, dict):
+        raise ValueError("Dados vetoriais inválidos.")
+    if doc.get("kind") != "surface":
+        from vectors import validate
+
+        validate(doc)
+        arrays[f"vector_{i}"] = json.dumps(doc, allow_nan=False)
+        return budget
+    # Keep all absolute XYZ control points at full precision in one numerical
+    # array. A large JSON string would occupy four bytes per character in NPZ.
+    paths, closed = doc.get("paths"), doc.get("closed")
+    if (
+        not isinstance(paths, list)
+        or not isinstance(closed, list)
+        or len(paths) != len(closed)
+        or len(paths) > budget // 2
+        or any(type(c) is not bool for c in closed)
+    ):
+        raise ValueError("Lista de curvas ou fechamentos inválida.")
+    rings = []
+    for path in paths:
+        if (
+            not isinstance(path, (list, np.ndarray))
+            or (isinstance(path, np.ndarray) and not path.ndim)
+            or not 2 <= len(path) <= budget
+        ):
+            raise ValueError("Quantidade de nós inválida ou limite excedido.")
+        ring = np.asarray(path)
+        if (
+            ring.shape != (len(path), 3, 3)
+            or ring.dtype.kind not in "fiu"
+            or not np.isfinite(ring).all()
+        ):
+            raise ValueError("Coordenadas vetoriais inválidas.")
+        budget -= len(path)
+        rings.append(ring)
+    arrays[f"nodes_{i}"] = (
+        np.concatenate(rings, dtype=np.float64) if rings else np.empty((0, 3, 3))
+    )
+    arrays[f"lengths_{i}"] = np.asarray([len(r) for r in rings], dtype=np.int32)
+    arrays[f"closed_{i}"] = np.asarray(closed, dtype=bool)
+    metadata = {k: v for k, v in doc.items() if k not in ("paths", "closed")}
+    arrays[f"vector_{i}"] = json.dumps(metadata, allow_nan=False)
+    return budget
+
+
+def _load_vector(z, i, budget):
+    doc = json.loads(str(z[f"vector_{i}"]))
+    if not isinstance(doc, dict):
+        raise ValueError("Dados vetoriais inválidos.")
+    if doc.get("kind") != "surface":
+        from vectors import validate
+
+        validate(doc)
+        return doc, budget
+    try:
+        lengths = z[f"lengths_{i}"]
+        closed = z[f"closed_{i}"]
+        if (
+            lengths.ndim != 1
+            or lengths.dtype.kind not in "iu"
+            or len(lengths) > budget // 2
+            or np.any(lengths < 2)
+            or np.any(lengths > budget)
+            or closed.shape != lengths.shape
+            or closed.dtype.kind != "b"
+        ):
+            raise ValueError("Lista de curvas ou fechamentos inválida.")
+        count = int(lengths.sum(dtype=np.int64))
+        if count > budget:
+            raise ValueError("Limite de nós do projeto excedido.")
+        nodes = z[f"nodes_{i}"]
+        if (
+            nodes.shape != (count, 3, 3)
+            or nodes.dtype.kind not in "fiu"
+            or not np.isfinite(nodes).all()
+        ):
+            raise ValueError("Coordenadas vetoriais inválidas.")
+    except KeyError as exc:
+        raise ValueError("Faltam dados da curva de superfície.") from exc
+    doc["paths"] = []
+    doc["closed"] = closed.tolist()
+    start = 0
+    for length in lengths:
+        end = start + int(length)
+        doc["paths"].append(nodes[start:end].tolist())
+        start = end
+    return doc, budget - count
 
 
 class Model:
@@ -61,6 +181,8 @@ class Model:
             raise ValueError("Número inválido de cores por face")
         self.layers = [Layer("Camada 1", 0 if np.all(self.base == 1) else 1)]
         self.groups = {}
+        self.folders = []
+        self.native = False
         if len(self.colors) == 1:
             self.colors.append(COLORS[1])
         self.center = (self.p.min(0) + self.p.max(0)) * 0.5
@@ -74,7 +196,7 @@ class Model:
         s = self.base.copy()
         s[s >= len(self.colors)] = 0
         for l in self.layers:
-            if l.visible:
+            if l.visible and l.filled:
                 for patch in l.under:
                     s[patch.ids] = patch.op
                 s[l.mask(len(s))] = l.slot
@@ -129,6 +251,12 @@ class Model:
 
     def save(self, path):
         arrays = dict(p=self.p, f=self.f, base=self.base)
+        options = [[l.folder, l.filled, l.origin] for l in self.layers]
+        _folder_options(self.folders, options, len(self.layers), self.native)
+        arrays["native"] = json.dumps(self.native)
+        arrays["folders"] = json.dumps(self.folders)
+        arrays["layer_options"] = json.dumps(options)
+        budget = MAX_SURFACE_NODES
         layers = []
         for i, l in enumerate(self.layers):
             marks = []
@@ -137,7 +265,7 @@ class Model:
                 arrays[key] = m.ids
                 marks.append([m.name, m.op, key])
             if l.vector is not None:
-                arrays[f"vector_{i}"] = json.dumps(l.vector, allow_nan=False)
+                budget = _save_vector(arrays, i, l.vector, budget)
                 arrays[f"under_{i}"] = np.array([t.op for t in l.under], dtype="i")
                 for j, t in enumerate(l.under):
                     arrays[f"patch_{i}_{j}"] = t.ids
@@ -187,12 +315,20 @@ class Model:
                 type(l.slot) != int or not 0 <= l.slot < len(colors) for l in m.layers
             ):
                 raise ValueError("Projeto inválido")
+            fields = ("native", "folders", "layer_options")
+            if any(field in z for field in fields):
+                if not all(field in z for field in fields):
+                    raise ValueError("Estrutura de pastas incompleta.")
+                m.native = json.loads(str(z["native"]))
+                m.folders = json.loads(str(z["folders"]))
+                options = json.loads(str(z["layer_options"]))
+                _folder_options(m.folders, options, len(m.layers), m.native)
+                for layer, (folder, filled, origin) in zip(m.layers, options):
+                    layer.folder, layer.filled, layer.origin = folder, filled, origin
+            budget = MAX_SURFACE_NODES
             for i, layer in enumerate(m.layers):
                 if f"vector_{i}" in z:
-                    from vectors import validate
-
-                    layer.vector = json.loads(str(z[f"vector_{i}"]))
-                    validate(layer.vector)
+                    layer.vector, budget = _load_vector(z, i, budget)
                     slots = z[f"under_{i}"]
                     if (
                         slots.ndim != 1

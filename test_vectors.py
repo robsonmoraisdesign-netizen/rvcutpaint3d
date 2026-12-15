@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 import unittest
-from PySide6.QtCore import QTimer
+
 import numpy as np
 from PySide6.QtWidgets import QApplication
 from main import Window
@@ -89,15 +89,15 @@ class VectorTests(unittest.TestCase):
             self.assertEqual(w.m.slots()[3], 3)
             self.assertEqual(w.m.slots()[1], before[1])
             before = w.m.slots()
-            w.vectorize_all()
-            np.testing.assert_array_equal(before, w.m.slots())
-            self.assertTrue(w.layer.vector)
             count = len(w.undo)
-            QTimer.singleShot(60, lambda: app.activeModalWidget().accept())
-            w.vectorize(True)
+            w.select(w.i)
             self.assertEqual(len(w.undo), count)
+            self.assertTrue(w.m.native)
+            self.assertTrue(all(l.vector["kind"] == "surface" for l in w.m.layers))
+            self.assertEqual(len([l for l in w.m.layers if not l.origin]), 2)
+            np.testing.assert_array_equal(before, w.m.slots())
             w.back()
-            self.assertFalse(any(l.vector for l in w.m.layers))
+            self.assertEqual(len([l for l in w.m.layers if not l.origin]), 1)
         finally:
             w.dirty = False
             w.close()

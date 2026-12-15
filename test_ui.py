@@ -28,7 +28,7 @@ class EditorTests(unittest.TestCase):
         w = self.w
         self.assertFalse(w.windowIcon().isNull())
         for tool in w.tools:
-            self.assertTrue(tool.text() and tool.toolTip())
+            self.assertTrue(tool.accessibleName() and tool.toolTip())
             self.assertFalse(tool.icon().pixmap(22, 22).isNull())
         w.choose(1)
         self.app.processEvents()

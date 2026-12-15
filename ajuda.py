@@ -20,20 +20,20 @@ _PAGES = (
         "Pinte vários detalhes com uma só cor",
         (
             (
-                "Escolha a camada e o filamento",
-                "Crie uma camada para os detalhes. Escolha a cor e desenhe várias formas na mesma camada. A lista escolhe a próxima cor. Use Recolorir camada para recolorir as marcas de uma camada comum.",
+                "Selecionar e pintar",
+                "Clique com a seta na peça para ver seus nós e sua cor. A roda altera o filamento inteiro. Use + Adicionar para criar outra cor. Arraste a amostra para o modelo, geometria ou pasta.",
             ),
             (
                 "Editar uma borda como curva",
-                "Enquadre a região e clique em Vetorizar cor ou Vetorizar cores visíveis. Para voltar, dê dois cliques na camada vetorial. Arraste os nós e alças. Shift ao arrastar cria alças, clique duplo na linha insere um nó e Delete o remove. Salve em RVP. A projeção vale para o que aparece nessa vista. Cada edição calcula a diferença com o contorno inicial e, ao encolher, usa a cor vizinha visível mais próxima.",
+                "Arraste nós e alças na peça. Shift ao arrastar cria alças. Clique duas vezes na curva para inserir um nó. Delete remove o nó selecionado. Gire com o botão direito para editar outro lado. Ctrl+Z desfaz.",
             ),
             (
                 "Pincel, laço e formas",
-                "Arraste e solte para aplicar a cor. Com a elipse ou o retângulo, segure Shift para desenhar um círculo ou quadrado. Com o pincel, segure Alt até soltar para apagar na camada ativa.",
+                "Cada desenho aditivo cria uma geometria. Ative Sem preenchimento para guardar só o contorno. Em Geometrias, crie uma pasta e arraste desenhos para dentro. Excluir a pasta preserva os desenhos.",
             ),
             (
                 "Preencher ou Interior",
-                "Preencher segue faces vizinhas da mesma cor até o limite de ângulo. Para usar Interior, desenhe uma borda contínua com o pincel na camada ativa e clique dentro dela.",
+                "Preencher segue faces vizinhas da mesma cor até o limite de ângulo. Interior usa a geometria ativa ou as bordas visíveis da pasta como barreira.",
             ),
             (
                 "Reutilize uma seleção",
@@ -113,7 +113,7 @@ _PAGES = (
                 "Abra um modelo ou projeto e salve o trabalho em .rvp. Para enviar a pintura visível ao fatiador, exporte em 3MF.",
             ),
         ),
-        "Ao concluir uma curva, o projeto guarda a seleção de faces. Ajuste os pontos e as alças antes de fechar.",
+        "Salve o RVP para continuar editando as curvas. O 3MF leva a pintura por faces.",
     ),
 )
 

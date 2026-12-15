@@ -1,4 +1,5 @@
 import math
+import direct
 import numpy as np
 from PySide6.QtCore import Qt, QPointF, Signal
 from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor
@@ -40,6 +41,9 @@ def length(v):
 
 
 class View(QWidget):
+    picked_face = Signal(int)
+    dropped = Signal(int, int)
+    curve_edit = Signal(int, object, object)
     selected = Signal(object, bool)
     clicked = Signal(int)
     notice = Signal(str)
@@ -47,6 +51,9 @@ class View(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setAcceptDrops(True)
+        direct.set_curves(self, None)
+        self.guides = []
         self.setMinimumSize(400, 350)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -89,6 +96,8 @@ class View(QWidget):
         self.feedback = QColor("#12B294")
 
     def load(self, m, fit=True):
+        direct.set_curves(self, None)
+        self.guides = []
         self.review = None
         self.m = m
         self.prepared = None
@@ -230,6 +239,10 @@ class View(QWidget):
         self.update()
 
     def cancel(self):
+        if self.drag and self.drag[0] == "control":
+            self.curves[self.drag[1]] = self.drag[-1]
+            self.cached_key = None
+        self.anchor = None
         self.pending = []
         self.reset()
         self.notice.emit("Traçado cancelado.")
@@ -322,6 +335,17 @@ class View(QWidget):
             if self.img:
                 painter.drawImage(0, 0, self.img)
             painter.setRenderHint(QPainter.Antialiasing)
+            if self.cut < 0:
+                for pts in self.guides:
+                    vis = direct.visible(self, pts)
+                    screen = self.project(pts)
+                    for run in np.split(
+                        screen, np.flatnonzero(vis[:-1] != vis[1:]) + 1
+                    ):
+                        if len(run) > 1 and vis[0]:
+                            self.outline(painter, run, QColor("#FFD66B"), False, 1.6)
+                        vis = vis[len(run) :]
+                direct.overlay(self, painter)
             for i, ps in enumerate(self.paths):
                 self.outline(
                     painter, self.screen(ps), QColor("#68f8cc" if not i else "#ffa86c")
@@ -530,6 +554,16 @@ class View(QWidget):
             return
         if self.cut >= 0 and len(self.paths) >= 2:
             return self.notice.emit("Dois contornos prontos.")
+        if self.tool == 8:
+            if direct.grab(self, pos, e.modifiers() & Qt.ShiftModifier):
+                return
+            hit = self.picker.hit(self.local(pos), self.basis())
+            if hit is not None:
+                self.picked_face.emit(hit[0])
+            else:
+                self.anchor = None
+                self.update()
+            return
         if self.tool >= 6:
             hit = self.picker.hit(self.local(pos), self.basis())
             if hit is not None:
@@ -604,6 +638,8 @@ class View(QWidget):
                     )
                 self.drag = (kind, pos)
                 self.render()
+            elif kind == "control":
+                direct.move(self, pos)
             elif kind == "edit":
                 _, n, s = self.drag
                 if s and self.anchored:
@@ -632,6 +668,12 @@ class View(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
+        if self.drag and self.drag[0] == "control" and e.button() == left:
+            _, k, j, side, old = self.drag
+            self.drag = None
+            if not np.array_equal(old, self.curves[k]):
+                self.curve_edit.emit(k, old, self.curves[k].copy())
+            return
         if self.drag and self.drag[0] == "draw" and e.button() == left:
             self.mouseMoveEvent(e)
             self.finish(bool(e.modifiers() & Qt.AltModifier))
@@ -640,6 +682,36 @@ class View(QWidget):
         self.drag = None
         self.update()
 
+    def dragEnterEvent(self, e):
+        if self.cut < 0 and direct.slot_from(e, len(self.m.colors)) is not None:
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        self.dragEnterEvent(e)
+
+    def dropEvent(self, e):
+        s = direct.slot_from(e, len(self.m.colors))
+        if self.cut >= 0 or s is None:
+            return
+        hit = self.picker.hit(self.local(xy(e.position())), self.basis())
+        if hit is not None:
+            e.acceptProposedAction()
+            self.dropped.emit(hit[0], s)
+
+    def remove_node(self):
+        if self.tool != 8 or self.anchor is None:
+            return
+        k, j = self.anchor
+        old = self.curves[k]
+        if len(old) <= (3 if self.loop_flags[k] else 2):
+            return self.notice.emit("Mantenha os pontos mínimos do contorno.")
+        self.anchor = None
+        self.curve_edit.emit(k, old, np.delete(old, j, axis=0))
+
     def mouseDoubleClickEvent(self, e):
+        if self.tool == 8 and e.button() == left:
+            self.drag = None
+            direct.insert(self, xy(e.position()))
+            return
         if self.review is None and e.button() == left and self.tool in (1, 2):
             self.finish()

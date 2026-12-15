@@ -1,18 +1,16 @@
-# RV PaintCut 3D 0.4
+# RV PaintCut 3D 0.5
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
-## Pintura e curvas na versão 0.4
+## Máscaras de superfície e geometrias
 
-1. Abra o 3MF e enquadre os detalhes que deseja editar. A lista lateral mostra cada filamento, código de cor e número de faces, incluindo filamentos sem uso. Selecione a cor do próximo traço ou use **Destacar cor** para atenuar as outras. O pincel tem diâmetro em mm. Ao mudar de cor com uma camada já pintada, a próxima marca aditiva cria uma camada.
-2. Escolha **Vetorizar cor** para abrir o editor ou **Vetorizar cores visíveis** para criar uma camada por filamento visível na vista atual. A segunda opção preserva as faces e as cores até a primeira edição. Selecione a camada e escolha **Editar nós**. A lista de cores seleciona o vetor mais alto dessa cor quando houver vários.
-3. Mova os nós ou as alças. Shift ao arrastar cria duas alças. Dê dois cliques sobre uma curva para inserir um nó. Delete remove o nó selecionado. Use a roda para zoom, o botão direito para deslocamento, Ctrl+Z para desfazer e **Selecionar ilha** para trocar de contorno. Confirme em **Aplicar**. Salve em RVP para reabrir a projeção e as alças. O 3MF exportado recebe cores por face.
-4. Em um modelo oco, gire antes de vetorizar outra vista. O editor lê a primeira interseção por pixel e simplifica o limite. Detalhes menores que poucos pixels podem sumir. Cada camada guarda a vista e o contorno inicial, e aplica a diferença de área com as curvas editadas. Ao encolher, a cor de reposição vem da vizinha mais próxima na projeção. Essa aproximação pode escolher outra peça próxima. Confira o resultado em 3D e use Ctrl+Z para voltar.
-5. Cada vista é independente. Bordas de duas camadas não estão vinculadas. Ocultar uma camada vetorial oculta suas correções e preserva a pintura de origem. O refinamento das edições acrescenta até 90 mil faces antes de atingir o limite de 2 milhões para iniciar o refinamento. A edição usa até 6 milhões de pixels e 1.500 contornos por cor. Em modelos grandes aproxime a região de interesse.
+Abra o modelo com **Selecionar**, a seta no topo da barra esquerda. Cada filamento usado na malha original recebe uma máscara com as fronteiras de cor em 3D. A extração inclui o verso. Em uma peça fechada de uma única cor não há transição para traçar.
 
-## Interface
-
-A janela, a abertura e o ícone usam a marca RV PaintCut 3D. Pressione **F1** para ver os exemplos de pintura, contornos, corte e navegação. A aba **Camadas** controla a ordem e a visibilidade. **Marcas** permite transferir ou excluir um desenho e refinar a malha. **Grupos** guarda uma seleção para reutilização. Os desenhos ativos são preservados ao repetir um clique na ferramenta ou cancelar a mudança de modo.
+- Clique na peça para sincronizar a geometria, a lista e a roda HSV. Com a seta, clicar na lista escolhe a geometria visível mais alta daquela cor. Com uma ferramenta de desenho, a lista escolhe a cor do próximo traço. Ajustar a roda ou o campo HEX muda o filamento onde ele é usado. Use **+ Adicionar** para criar outra cor.
+- Arraste um nó na superfície ou ajuste as alças. Shift ao arrastar um nó cria alças. Duplo clique no segmento insere um nó e Delete remove o selecionado. Gire com o botão direito e aproxime para ver nós muito próximos. Soltar aplica a edição. Ctrl+Z desfaz.
+- Cada desenho aditivo cria uma geometria. Ative **Sem preenchimento** para guardar só o contorno. Arraste uma cor da lista para a máscara, para um item da árvore ou para uma pasta. Soltar em uma região original preenche a área conectada daquela cor. Atribuir uma cor à pasta preserva a visibilidade de cada filho.
+- Em **Geometrias**, crie pastas e arraste itens entre elas ou para **Sem pasta**. As pastas são de um nível e não mudam a ordem de pintura. Para ajustar a ordem, selecione o item e use as setas na aba **Opções**. Excluir uma pasta conserva seus desenhos.
+- Salve um **RVP** para preservar nós, alças, pastas e máscaras. Exporte em **3MF** para levar as cores por face ao fatiador. O projeto antigo mantém as curvas de projeção 0.4 como dados legados. Para editar em 3D, selecione as máscaras de origem ou crie uma nova geometria.
 
 O desktop continua funcionando localmente. O diretório `kernel` contém uma primeira função geométrica em Rust compilável para WebAssembly, ainda fora do caminho de produção. Veja [testes e limites](TESTES.md) e [processo de revisão](AGENTS.md).
 
@@ -38,25 +36,17 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 **Para guardar uma seleção**, use uma camada vazia e desenhe nela. Na aba Grupos, clique em Salvar e dê um nome ao conjunto. Salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Aplique o grupo em outra camada com a operação desejada. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
 
-## Primeira pintura
-
-1. Abra STL, OBJ ou 3MF. Para 3MF com vários itens de construção, selecione uma peça ou o conjunto. O vaso inicial permite praticar sem importar arquivos.
-2. Gire com o botão direito, aproxime com a roda e desloque com o botão central. A projeção é ortográfica.
-3. Crie uma camada, escolha **Elipse** e arraste segurando Shift. Repita para criar vários círculos. Escolha outro filamento e use **Recolorir camada** para alterar o grupo inteiro. Editar cor muda o filamento em todas as camadas que o utilizam.
-4. No laço livre, solte o mouse para aplicar a cor. Use **Mover para…** para transferir uma marcação. A camada no topo prevalece. O quadrado junto ao nome alterna sua visibilidade. A subtração afeta só a camada atual. Alt subtrai durante pinceladas. A opção Alternar interior inverte a seleção onde houver sobreposição.
-5. Na **Caneta**, clique em cada vértice. Em **Bézier**, arraste para definir a tangente. Mova os nós e as alças antes de concluir. Use Shift para mover o primeiro nó sem fechar o traçado. Enter conclui, Backspace remove um ponto e Esc cancela. O preenchimento usa a regra par-ímpar, inclusive em cruzamentos.
-6. **Preencher** percorre faces da mesma cor ligadas por arestas até o limite de ângulo entre vizinhas. Em **Interior**, desenhe primeiro uma borda contínua com o pincel na camada ativa e clique dentro. A seleção pode escapar por falhas na borda. Ctrl+Z desfaz e Ctrl+Y refaz.
-7. **Salvar projeto** guarda geometria, cores, camadas e máscaras por face em .rvp. **Exportar 3MF** grava a pintura visível. Confirme as atribuições no fatiador antes de imprimir.
-
 ## Separar o meio
 
 Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda para a direita passando pelos dois limites da peça. Conclua com Enter. Faça outra linha de fora a fora. As pontas são conectadas pelo menor percurso. **Exportar peças (.zip)** gera um ZIP com o recorte e o restante alinhados. Um STL pode conter vários corpos.
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.4
+## Limites da versão 0.5
 
-- Ao concluir, as curvas viram máscaras de faces. O RVP guarda os nós das camadas vetorizadas. Os pontos originais das canetas comuns e os cortes temporários não ficam no projeto. Os grupos guardam faces, sem pesos por vértice.
+- Os nós são coordenadas 3D. A forma pintada é uma aproximação por faces. Ao mover um nó, a área varrida é projetada na superfície visível, com refinamento localizado. Para uma dobra ou um trecho oculto, gire a peça e faça outra edição. Em superfícies muito próximas, confira o lado atingido.
+- A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. Os desenhos adicionados ficam sobrepostos e independentes. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. A forma de um pincel, de um laço ou de uma curva sobre uma superfície muito irregular é reconstruída pela borda da máscara. Os nós podem diferir dos pontos de entrada.
+- Há limite de 500 mil nós por projeto e 15 filamentos. Use modelos de confiança. O carregamento e a edição de malhas densas podem demorar. A interface de edição está disponível no desktop.
 - O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. O pincel usa até 12 passagens e 160 mil faces novas. O Snap continua seguindo as arestas. Desfazer reverte a pintura e esse refinamento juntos.
 - O Snap usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada.
 - A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.

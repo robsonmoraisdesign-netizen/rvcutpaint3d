@@ -44,3 +44,14 @@ No vaso, um arraste seguido de reabertura, giro e nova edição manteve a camada
 Para repetir o teste de Snap, use um contorno com 12 nós em torno do gargalo a 52 mm, girando o vaso. A revisão encontrou 36.864 faces na prévia. Clique no lado oposto a 54 mm e confira 49.152 faces selecionadas. Enter aplicou a região e Esc cancelou no segundo ensaio.
 
 A edição é uma projeção ortográfica por vista. Confira em especial peças sobrepostas e regiões estreitas ao encolher uma borda. Pendente execução no Windows e no fatiador. O pacote portátil reaproveita o runtime Win64 da versão anterior.
+
+## Versão 0.5
+
+Em Linux com QT_QPA_PLATFORM=offscreen, execute os 43 testes e o fluxo gráfico.
+
+```sh
+python -m unittest tests test_paint test_palette qa_regression test_brush test_ui test_vectors test_storage05 test_surface_paths test_direct
+python gui_test.py
+```
+
+O ensaio integrado incluiu seleção na peça, giro, arraste de nó, preservação da partição de cores, desenhos sem cor, arraste de filamento para a peça e a pasta, desfazer e reabrir RVP. Verifique também uma pasta com itens ocultos e um projeto da versão anterior. Permanecem pendentes a execução no Windows e a conferência no fatiador.

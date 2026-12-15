@@ -416,6 +416,8 @@ def _refine_near(
         return m
     out = Model(p, f, m.base[parent], m.colors)
     out.warning = m.warning
+    out.native = m.native
+    out.folders = m.folders.copy()
 
     def remap(ids):
         keep = np.zeros(len(m.f), bool)
@@ -430,6 +432,9 @@ def _refine_near(
             [Mark(t.name, t.op, remap(t.ids)) for t in l.marks],
             l.vector,
             [Mark(t.name, t.op, remap(t.ids)) for t in l.under],
+            l.folder,
+            l.filled,
+            l.origin,
         )
         for l in m.layers
     ]

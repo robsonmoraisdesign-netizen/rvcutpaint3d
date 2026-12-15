@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import manifold3d as md
 from PySide6.QtCore import Qt, QSize, QSignalBlocker
-from PySide6.QtGui import QColor, QShortcut, QKeySequence, QIcon, QPixmap
+from PySide6.QtGui import QColor, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow,
     QApplication,
@@ -13,14 +13,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
-    QPushButton,
-    QListWidget,
-    QListWidgetItem,
     QFileDialog,
     QComboBox,
     QCheckBox,
     QSpinBox,
-    QColorDialog,
     QInputDialog,
     QMessageBox,
     QDoubleSpinBox,
@@ -31,7 +27,10 @@ from core import Model, Layer, Mark, split
 from formats import read, write3mf, write_parts
 from viewport import View
 from colorpanel import ColorPanel
-import vectors
+import direct
+from surface_paths import extract, extract_all
+from outliner import Outliner
+from copy import copy
 
 TOOLS = [
     "Pincel",
@@ -42,6 +41,7 @@ TOOLS = [
     "Retângulo",
     "Preencher",
     "Interior",
+    "Selecionar",
 ]
 HELP = [
     "Arraste para pintar. Alt subtrai da camada.",
@@ -52,6 +52,7 @@ HELP = [
     "Arraste na diagonal. Shift cria um quadrado.",
     "Clique para expandir a seleção até o limite angular entre faces.",
     "Pinte uma borda fechada com o pincel nesta camada. Clique dentro para preencher até a borda.",
+    "Clique na peça e arraste um nó. Shift cria alças. Duplo clique insere um nó. Delete remove.",
 ]
 from visual import STYLE, app_icon, render_svg, splash, button
 from icons import icon as tool_icon
@@ -78,18 +79,6 @@ def combo(layout, options):
     b.addItems(options)
     layout.addWidget(b)
     return b
-
-
-def vector_background(view, doc):
-    from PySide6.QtGui import QImage
-
-    w, h = doc["size"]
-    ids = vectors.sample(
-        view.picker, np.array(doc["basis"]), np.array(doc["pan"]), doc["step"], w, h
-    )
-    pixels = view.rgb[ids]
-    pixels[ids < 0] = [32, 35, 48]
-    return QImage(pixels.data, w, h, w * 3, QImage.Format_RGB888).copy()
 
 
 def demo():
@@ -136,7 +125,7 @@ def demo():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.4")
+        self.setWindowTitle("RV PaintCut 3D   •   0.5")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -171,13 +160,13 @@ class Window(QMainWindow):
         main = row(outer)
         left = QWidget()
         sidebar = QScrollArea()
-        sidebar.setFixedWidth(190)
+        sidebar.setFixedWidth(58)
         sidebar.setWidgetResizable(True)
         sidebar.setWidget(left)
         main.addWidget(sidebar)
         l = QVBoxLayout(left)
         l.setContentsMargins(0, 2, 9, 2)
-        label(l, "FERRAMENTAS")
+        l.setSpacing(4)
         self.tools = []
         for i, t in enumerate(TOOLS):
             b = button(l, t, lambda i=i: self.choose(i), "tool")
@@ -190,36 +179,43 @@ class Window(QMainWindow):
                 "rect",
                 "fill",
                 "interior",
+                "select",
             )[i]
             b.setIcon(tool_icon(key, "#D7C2FF", 22))
             b.setIconSize(QSize(22, 22))
-            b.setToolTip(HELP[i])
+            b.setText("")
+            b.setAccessibleName(t)
+            b.setToolTip(t + " · " + HELP[i])
             b.setAccessibleDescription(HELP[i])
             b.setCheckable(True)
             self.tools.append(b)
-        self.size_label = label(l, "DIÂMETRO")
+        l.insertWidget(0, self.tools[8])
+        l.addStretch()
+        middle = QVBoxLayout()
+        main.addLayout(middle, 1)
+        views = row(middle)
+        self.tool_name = label(views, "Selecionar")
+        self.tool_name.setWordWrap(False)
+        self.size_label = label(views, "DIÂMETRO")
         self.diameter = QDoubleSpinBox()
         self.diameter.setRange(0.05, 500)
         self.diameter.setSingleStep(0.25)
         self.diameter.setValue(4)
         self.diameter.setSuffix(" mm")
         self.diameter.setAccessibleName("Diâmetro do pincel em milímetros")
-        l.addWidget(self.diameter)
+        views.addWidget(self.diameter)
         self.spin = QSpinBox()
         self.spin.setRange(1, 180)
         self.spin.setValue(30)
-        l.addWidget(self.spin)
-        self.hint = label(l, "", "hint")
-        self.hint.setMaximumWidth(158)
-        l.addStretch()
-        self.apply_btn = button(l, "Concluir", lambda: self.v.finish(), "primary")
-        self.point_back = button(l, "Voltar um ponto", lambda: self.v.undo_point())
-        self.escape = button(l, "Cancelar", lambda: self.v.cancel())
-        middle = QVBoxLayout()
-        main.addLayout(middle, 1)
-        views = row(middle)
+        views.addWidget(self.spin)
         views.addStretch()
         self.v = View()
+        self.v.picked_face.connect(self.pick_face)
+        self.v.dropped.connect(self.drop_color)
+        self.v.curve_edit.connect(self.edit_curve)
+        self.blank = QCheckBox("Sem preenchimento")
+        self.blank.setToolTip("Guarde só o contorno. Arraste uma cor para preenchê-lo.")
+        self.blank.toggled.connect(self.settings)
         for t, y, p in [
             ("Frente", 0, 0),
             ("Topo", 0, math.pi / 2),
@@ -266,6 +262,15 @@ class Window(QMainWindow):
         self.step = label(middle, "", "step")
         self.step.setAlignment(Qt.AlignCenter)
         middle.addWidget(self.v, 1)
+        actions = row(middle)
+        self.hint = label(actions, "", "hint")
+        actions.setStretch(0, 1)
+        actions.addWidget(self.blank)
+        self.apply_btn = button(actions, "Concluir", lambda: self.v.finish(), "primary")
+        self.point_back = button(
+            actions, "Voltar um ponto", lambda: self.v.undo_point()
+        )
+        self.escape = button(actions, "Cancelar", lambda: self.v.cancel())
         self.tip = label(
             middle,
             "Direito gira   •   Roda aproxima   •   Botão central desloca",
@@ -288,55 +293,38 @@ class Window(QMainWindow):
         r.addWidget(self.paintpanel)
         p = QVBoxLayout(self.paintpanel)
         p.setContentsMargins(0, 0, 0, 0)
-        self.filaments = label(p, "FILAMENTOS")
+        self.filaments = label(p, "CORES DO PROJETO")
         self.colors_panel = ColorPanel()
         self.colors_panel.picked.connect(self.pick_color)
-        self.colors_panel.isolate.connect(self.isolate)
-        self.colors_panel.vectorize.connect(self.vectorize)
+        self.colors_panel.edited.connect(self.edit_color)
+        self.colors_panel.add_color.connect(self.new_color)
         p.addWidget(self.colors_panel)
-        button(p, "Vetorizar cores visíveis", self.vectorize_all).setIcon(
-            tool_icon("vectorize")
-        )
-        cr = row(p)
-        button(cr, "Editar cor", self.tint)
-        button(cr, "Filamento", lambda: self.tint(True))
         self.tabs = QTabWidget()
-        p.addWidget(self.tabs)
-        layers_tab = QWidget()
+        p.addWidget(self.tabs, 1)
+        self.tree = Outliner()
+        for sig, fn in [
+            (self.tree.selected, self.select),
+            (self.tree.visibility, self.visibility),
+            (self.tree.create_folder, self.create_folder),
+            (self.tree.delete_folder, self.delete_folder),
+            (self.tree.paint_item, self.paint_item),
+            (self.tree.paint_folder, self.paint_folder),
+            (self.tree.move_item, self.move_item),
+            (self.tree.rename_item, self.rename_item),
+            (self.tree.remove_item, self.remove_item),
+            (self.tree.clear_fill, self.clear_fill),
+        ]:
+            sig.connect(fn)
+        self.tabs.addTab(self.tree, "Geometrias")
+        options_tab = QWidget()
         groups_tab = QWidget()
-        marks_tab = QWidget()
-        for widget, title in [
-            (layers_tab, "Camadas"),
-            (marks_tab, "Marcas"),
-            (groups_tab, "Grupos"),
-        ]:
-            self.tabs.addTab(widget, title)
-        p = QVBoxLayout(layers_tab)
-        p.setContentsMargins(0, 6, 0, 0)
+        self.tabs.addTab(options_tab, "Opções")
+        self.tabs.addTab(groups_tab, "Grupos")
+        p = QVBoxLayout(options_tab)
         lr = row(p)
-        label(lr, "CAMADAS")
-        button(lr, "Nova", self.add)
-        self.edit_vector = button(p, "Editar nós", lambda: self.vectorize(True))
-        self.edit_vector.setIcon(tool_icon("node_edit"))
-        self.recolor_btn = button(p, "Recolorir camada", self.recolor_layer)
-        self.layers = QListWidget()
-        self.layers.setAccessibleName("Camadas em ordem de sobreposição")
-        self.layers.setMinimumHeight(82)
-        self.layers.setMaximumHeight(114)
-        p.addWidget(self.layers)
-        self.layers.currentRowChanged.connect(self.select)
-        self.layers.itemChanged.connect(self.visibility)
-        self.layers.itemDoubleClicked.connect(
-            lambda _: self.vectorize(True) if self.layer.vector else self.rename()
-        )
-        lr = row(p)
-        for t, fn in [
-            ("↑", lambda: self.shift(1)),
-            ("↓", lambda: self.shift(-1)),
-            ("Nome", self.rename),
-            ("Excluir", self.delete),
-        ]:
-            button(lr, t, fn)
+        button(lr, "↑", lambda: self.shift(1))
+        button(lr, "↓", lambda: self.shift(-1))
+        button(lr, "Refinar malha ×4", self.refine)
         self.op = combo(
             p, ["Somar à máscara", "Subtrair da máscara", "Alternar interior"]
         )
@@ -351,19 +339,6 @@ class Window(QMainWindow):
         p.addWidget(self.through)
         self.through.toggled.connect(lambda v: setattr(self.v, "through", v))
         button(p, "Inverter máscara da camada", self.flip_layer)
-        p.addStretch()
-        p = QVBoxLayout(marks_tab)
-        p.setContentsMargins(0, 6, 0, 0)
-        self.count = label(p, "MARCAÇÕES")
-        self.marks = QListWidget()
-        self.marks.setAccessibleName("Marcações da camada ativa")
-        self.marks.setMinimumHeight(70)
-        self.marks.setMaximumHeight(150)
-        p.addWidget(self.marks)
-        mr = row(p)
-        button(mr, "Mover para…", self.transfer)
-        button(mr, "Remover", lambda: self.transfer(True))
-        button(p, "Refinar malha ×4", self.refine)
         p.addStretch()
         p = QVBoxLayout(groups_tab)
         p.setContentsMargins(0, 6, 0, 0)
@@ -407,7 +382,7 @@ class Window(QMainWindow):
             "O corte atravessa todo o sólido. As peças saem alinhadas em um ZIP. A pintura permanece no projeto.",
             "hint",
         )
-        r.addStretch()
+        r.setStretch(1, 1)
         self.status = label(outer, "", "hint")
         self.v.notice.connect(self.note)
         self.v.changed.connect(self.cutstatus)
@@ -416,6 +391,7 @@ class Window(QMainWindow):
         self.diameter.valueChanged.connect(lambda n: setattr(self.v, "brush_mm", n))
         for key, fn in [
             ("F1", lambda: show_help(self)),
+            ("Delete", self.v.remove_node),
             ("Ctrl+Z", self.back),
             ("Ctrl+Y", lambda: self.restore(self.redo, self.undo)),
             ("Ctrl+O", self.open),
@@ -429,10 +405,35 @@ class Window(QMainWindow):
         self.load(demo(), "Vaso de demonstração")
 
     def load(self, m, name):
+        if not m.native:
+            legacy = m.layers
+            base = copy(m)
+            base.layers = []
+            docs = extract_all(base)
+            m.layers = []
+            for slot in np.unique(base.slots()).tolist():
+                ids = np.flatnonzero(base.slots() == slot).astype("i")
+                m.layers.append(
+                    Layer(
+                        f"Cor {slot + 1:02}",
+                        slot,
+                        marks=[Mark("Origem", 0, ids)],
+                        origin=True,
+                        vector=docs.get(
+                            slot, dict(kind="surface", paths=[], closed=[])
+                        ),
+                    )
+                )
+            for layer in legacy:
+                if layer.marks or layer.under or layer.vector:
+                    m.layers.append(layer)
+            m.native = True
         self.m = m
         self.i = len(m.layers) - 1
         self.active = self.layer.slot
-        self.colors_panel.clear_isolation()
+        self.op.setCurrentIndex(0)
+        with QSignalBlocker(self.blank):
+            self.blank.setChecked(False)
         self.v.isolated = None
         self.undo = []
         self.redo = []
@@ -538,6 +539,11 @@ class Window(QMainWindow):
                 "Gire para conferir. Clique na outra região para trocar. Enter aplica a seleção dourada."
             )
             self.reverse.setEnabled(False)
+        self.blank.setVisible(v.cut < 0 and v.tool != 8)
+        self.point_back.setVisible(v.tool in (1, 2) or bool(v.pending))
+        self.escape.setVisible(bool(v.nodes or v.pending))
+        if self.blank.isChecked() and v.cut < 0 and not v.review:
+            self.apply_btn.setText("Concluir ↵")
         self.apply_btn.setAccessibleName(self.apply_btn.text().replace("↵", "").strip())
 
     def drawing(self):
@@ -557,6 +563,7 @@ class Window(QMainWindow):
         self.v.pending = []
         self.v.reset()
         self.v.tool = i
+        self.tool_name.setText(TOOLS[i])
         self.contours.model().item(1).setEnabled(i not in (4, 5))
         if i in (4, 5) and self.contours.currentIndex() == 1:
             self.contours.setCurrentIndex(0)
@@ -567,6 +574,7 @@ class Window(QMainWindow):
         self.diameter.setVisible(i == 0)
         self.spin.setSuffix("°" if i == 6 else " px")
         self.settings()
+        self.show_curves()
         self.v.update()
 
     def mode(self, cut, force=False):
@@ -606,7 +614,7 @@ class Window(QMainWindow):
         )
         for j, b in enumerate(self.tools):
             b.setEnabled(not cut or (1 <= j <= 5 and (self.v.cut != 0 or j <= 3)))
-        self.choose(1 if cut else 0, force=True)
+        self.choose(1 if cut else 8, force=True)
 
     def cutstatus(self):
         self.settings()
@@ -628,13 +636,23 @@ class Window(QMainWindow):
         return (
             [
                 Layer(
-                    l.name, l.slot, l.visible, l.marks.copy(), l.vector, l.under.copy()
+                    l.name,
+                    l.slot,
+                    l.visible,
+                    l.marks.copy(),
+                    l.vector,
+                    l.under.copy(),
+                    l.folder,
+                    l.filled,
+                    l.origin,
                 )
                 for l in self.m.layers
             ],
             self.m.colors.copy(),
             self.i,
             self.m.groups.copy(),
+            self.m.folders.copy(),
+            self.active,
             self.m,
         )
 
@@ -660,8 +678,8 @@ class Window(QMainWindow):
             self.v.end_review()
             dst.append(self.snapshot())
             prev = self.m
-            layers, colors, self.i, groups, self.m = src.pop()
-            self.active = layers[self.i].slot
+            layers, colors, self.i, groups, folders, self.active, self.m = src.pop()
+            self.m.folders = folders
             self.m.layers, self.m.colors, self.m.groups = layers, colors, groups
             if self.m is not prev:
                 self.v.load(self.m, False)
@@ -678,27 +696,21 @@ class Window(QMainWindow):
     def layer(self):
         return self.m.layers[self.i]
 
-    def refresh(self):
-        self.busy = True
-        self.layers.clear()
-        for l in reversed(self.m.layers):
-            amount = (
-                (
-                    "1 curva"
-                    if len(l.vector["paths"]) == 1
-                    else f"{len(l.vector['paths'])} curvas"
+    def show_curves(self):
+        v = self.v
+        v.guides = []
+        for i, l in enumerate(self.m.layers):
+            if not l.visible or not l.vector or l.vector.get("kind") != "surface":
+                continue
+            if not l.filled and (i != self.i or v.tool != 8):
+                v.guides.extend(
+                    direct.sample(np.array(r), c)
+                    for r, c in zip(l.vector["paths"], l.vector["closed"])
                 )
-                if l.vector
-                else str(len(l.marks))
-            )
-            item = QListWidgetItem(f"{l.name}   ·   {amount}")
-            icon = QPixmap(14, 14)
-            icon.fill(QColor(self.m.colors[l.slot]))
-            item.setIcon(QIcon(icon))
-            item.setCheckState(Qt.Checked if l.visible else Qt.Unchecked)
-            self.layers.addItem(item)
-        self.layers.setCurrentRow(len(self.m.layers) - 1 - self.i)
-        self.busy = False
+        direct.set_curves(v, self.layer.vector, v.tool == 8 and self.layer.visible)
+
+    def refresh(self):
+        self.tree.set_data(self.m.layers, self.m.folders, self.m.colors, self.i)
         self.detail()
         self.v.recolor()
         self.ub.setEnabled(bool(self.undo or self.drawing()))
@@ -706,174 +718,187 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + " mm    •    RV PaintCut 3D  0.4"
+            + " mm    •    RV PaintCut 3D  0.5"
         )
 
     def detail(self):
         self.v.feedback = QColor(self.m.colors[self.active])
-        self.v.update()
-        self.filaments.setText(f"CORES DO PROJETO   /   {self.active + 1:02}")
+        self.filaments.setText(f"CORES DO PROJETO    /    {self.active + 1:02}")
         self.colors_panel.set_colors(
             self.m.colors,
             np.bincount(self.m.slots(), minlength=len(self.m.colors)),
             self.active,
         )
-        self.v.isolated = (
-            self.active if self.colors_panel.isolate_box.isChecked() else None
-        )
-        self.edit_vector.setVisible(self.layer.vector is not None)
-        self.edit_vector.setText(f"Editar nós · cor {self.layer.slot + 1:02}")
-        self.recolor_btn.setVisible(self.layer.vector is None)
         name = self.groups.currentText()
         self.groups.clear()
         self.groups.addItems(list(self.m.groups))
         if name in self.m.groups:
             self.groups.setCurrentText(name)
-        self.marks.clear()
-        for j, m in enumerate(self.layer.marks):
-            self.marks.addItem(
-                f"{'+−±'[m.op]}  {m.name} {j + 1}   ·   {len(m.ids)} faces"
-            )
-        self.count.setText(
-            f"MARCAÇÕES  ·  {self.layer.mask(len(self.m.f)).sum()} faces"
-        )
+        self.show_curves()
 
-    def select(self, row):
-        if self.busy or row < 0:
-            return
-        self.i = len(self.m.layers) - row - 1
-        self.slot(self.layer.slot)
-        if self.layer.vector:
-            self.note(
-                "Vetor da vista salva · clique em Editar nós para modificar a borda."
-            )
-
-    def visibility(self, item):
-        if self.busy:
-            return
-        self.checkpoint()
-        self.m.layers[-self.layers.row(item) - 1].visible = (
-            item.checkState() == Qt.Checked
-        )
+    def select(self, i):
+        if self.drawing():
+            return self.note("Conclua o desenho primeiro.")
+        self.i = i
+        self.active = self.layer.slot
+        if self.layer.vector is None:
+            self.layer.vector = extract(self.m, self.layer.mask(len(self.m.f)))
+        self.choose(8)
+        self.tree.set_data(self.m.layers, self.m.folders, self.m.colors, i)
         self.detail()
-        self.v.recolor()
-        self.ub.setEnabled(True)
-        self.rb.setEnabled(False)
+        if self.layer.vector.get("kind") != "surface":
+            return self.note(
+                "Vetor 0.4 preservado. Para editar a borda 3D, selecione a máscara de origem."
+            )
+        self.note(
+            self.layer.name + " · Arraste um nó ou uma alça."
+            if self.v.curves
+            else "Sem borda entre cores nesta geometria."
+        )
 
     def pick_color(self, i):
-        # A color may have vectors in several views. Select the top matching one.
-        for j in range(len(self.m.layers) - 1, -1, -1):
-            layer = self.m.layers[j]
-            if layer.vector and layer.slot == i:
-                self.layers.setCurrentRow(len(self.m.layers) - 1 - j)
-                if self.active != i:
-                    self.slot(i)
-                return
+        if self.v.tool == 8:
+            for j in reversed(range(len(self.m.layers))):
+                if self.m.layers[j].slot == i and self.m.layers[j].visible:
+                    return self.select(j)
         self.slot(i)
 
     def slot(self, i):
         self.active = i
         self.detail()
-        if self.colors_panel.isolate_box.isChecked():
-            self.v.recolor()
         self.note(
-            f"Próximo traço · cor {i + 1:02}   •   Recolorir camada altera o grupo inteiro."
+            f"Cor {i + 1:02} selecionada · arraste para a peça, uma geometria ou uma pasta."
         )
 
-    def isolate(self, on):
-        self.v.isolated = self.active if on else None
-        self.v.recolor()
-
-    def recolor_layer(self):
-        if self.layer.vector:
-            return self.note("Para trocar a cor do vetor inteiro, use Editar cor.")
-        if self.active == self.layer.slot:
-            return self.note("Escolha outra cor na lista primeiro.")
-        self.checkpoint()
-        self.layer.slot = self.active
-        self.refresh()
-
-    def vectorize_all(self):
-        if self.drawing():
-            return self.note("Conclua o desenho antes de vetorizar.")
-        try:
-            docs = vectors.documents(self.v, range(len(self.m.colors)))
-        except ValueError as e:
-            return self.note(str(e))
-        if not docs:
-            return self.note("Enquadre o modelo para vetorizar.")
-        self.checkpoint()
-        for slot, doc in docs.items():
-            self.i = len(self.m.layers)
-            self.m.layers.append(Layer(f"Vetor · cor {slot + 1:02}", slot, vector=doc))
-        if self.active in docs:
-            self.i = len(self.m.layers) - len(docs) + list(docs).index(self.active)
-        self.active = self.layer.slot
-        self.tabs.setCurrentIndex(0)
-        self.refresh()
-        self.note(
-            f"{len(docs)} cores vetorizadas nesta vista. Selecione uma camada e use Editar nós."
-        )
-
-    def vectorize(self, edit=False):
-        from vector_ui import VectorDialog
-
-        if self.drawing():
-            return self.note("Conclua o desenho antes de editar as bordas.")
-        v = self.v
-        if edit and self.layer.vector is None:
-            return
-        try:
-            doc = self.layer.vector if edit else vectors.document(v, self.active)
-            slot = self.layer.slot if edit else self.active
-            image = v.img
-            if edit:
-                # Render the saved projection, even after zoom, rotation or resize.
-                image = vector_background(v, doc)
-            dialog = VectorDialog(
-                self,
-                image,
-                [np.array(r, float) for r in doc["paths"]],
-                self.m.colors[slot],
-            )
-            dialog.finished.connect(dialog.deleteLater)
-            if not dialog.exec():
-                return
-            doc = dict(doc, paths=[r.tolist() for r in dialog.paths])
-            out, index = vectors.apply(self.m, doc, slot, self.i if edit else None)
-            if out is self.m:
-                return self.note("Contorno mantido sem alterações.")
-            self.checkpoint()
-            self.m, self.i, self.active = out, index, slot
-            v.load(out, False)
-            self.refresh()
-            self.tabs.setCurrentIndex(0)
-            self.note(
-                "Contorno salvo na camada. Use Editar nós para ajustar ou Ctrl+Z para desfazer."
-            )
-        except ValueError as error:
-            self.note(str(error))
-
-    def tint(self, new=False):
-        if new and len(self.m.colors) >= 15:
+    def new_color(self):
+        if len(self.m.colors) >= 15:
             return self.note("Limite de 15 filamentos.")
-        c = QColorDialog.getColor(
-            QColor(self.m.colors[self.active]), self, "Cor do filamento"
-        )
-        if c.isValid():
+        self.checkpoint()
+        self.active = len(self.m.colors)
+        self.m.colors.append(QColor.fromHsv((self.active * 137) % 360, 190, 235).name())
+        self.refresh()
+        self.note("Ajuste a nova cor na roda e arraste para a peça.")
+
+    def edit_color(self, hexcode):
+        if QColor(hexcode) == QColor(self.m.colors[self.active]):
+            return
+        self.checkpoint()
+        self.m.colors[self.active] = hexcode
+        self.refresh()
+        self.note("Filamento atualizado em todas as geometrias que o usam.")
+
+    def pick_face(self, face):
+        i = self.at_face(face)
+        if i is not None:
+            self.select(i)
+        else:
+            self.slot(int(self.m.slots()[face]))
+
+    def at_face(self, face, drop=False):
+        for i in reversed(range(len(self.m.layers))):
+            l = self.m.layers[i]
+            if (
+                l.visible
+                and (l.filled or drop or not l.origin)
+                and l.mask(len(self.m.f))[face]
+            ):
+                return i
+
+    def drop_color(self, face, slot):
+        i = self.at_face(face, True)
+        if i is None or (self.m.layers[i].origin and self.m.layers[i].filled):
+            if self.drawing():
+                return self.note("Conclua o desenho antes de soltar uma cor.")
+            slots = self.m.slots()
+            ids = self.m.flood(face, 180, slots != slots[face])
+            self.active = slot
+            self.blank.setChecked(False)
+            self.mark(ids, name="Preenchimento", operation=0)
+        else:
+            self.paint_item(i, slot)
+
+    def edit_curve(self, k, old, new):
+        anchor = self.v.anchor
+        try:
+            out = direct.update_mask(self.v, self.i, k, old, new)
+        except ValueError as e:
+            self.show_curves()
+            return self.note(str(e))
+        self.checkpoint()
+        self.m = out
+        self.v.load(out, False)
+        self.refresh()
+        self.v.anchor = anchor
+        self.v.update()
+        self.note("Curva atualizada · Ctrl+Z desfaz.")
+
+    def visibility(self, i, visible):
+        if self.m.layers[i].visible != visible:
             self.checkpoint()
-            if new:
-                self.active = len(self.m.colors)
-                self.m.colors.append(c.name())
-            else:
-                self.m.colors[self.active] = c.name()
+            self.m.layers[i].visible = visible
             self.refresh()
 
-    def add(self):
+    def paint_item(self, i, s):
+        self.assign([i], s)
+
+    def paint_folder(self, name, s):
+        self.assign([i for i, l in enumerate(self.m.layers) if l.folder == name], s)
+
+    def assign(self, indices, s):
+        if not indices:
+            return self.note("A pasta está vazia.")
         self.checkpoint()
-        n = len(self.m.layers)
-        self.m.layers.append(Layer(f"Camada {n + 1}", self.active))
-        self.i = n
+        for i in indices:
+            l = self.m.layers[i]
+            l.slot = s
+            l.filled = True
+        self.i, self.active = indices[-1], s
+        self.refresh()
+        self.note(f"Cor {s + 1:02} aplicada a {len(indices)} geometria(s).")
+
+    def create_folder(self, name):
+        name = name.strip()
+        if not name or name in self.m.folders:
+            return self.note("Use um nome de pasta único.")
+        self.checkpoint()
+        self.m.folders.append(name)
+        self.refresh()
+
+    def delete_folder(self, name):
+        if name not in self.m.folders:
+            return
+        self.checkpoint()
+        for l in self.m.layers:
+            if l.folder == name:
+                l.folder = ""
+        self.m.folders.remove(name)
+        self.refresh()
+
+    def move_item(self, i, name):
+        if name and name not in self.m.folders:
+            return
+        self.checkpoint()
+        self.m.layers[i].folder = name
+        self.refresh()
+
+    def clear_fill(self, i):
+        self.checkpoint()
+        self.m.layers[i].filled = False
+        self.i = i
+        self.refresh()
+
+    def rename_item(self, i, name):
+        self.checkpoint()
+        self.m.layers[i].name = name
+        self.refresh()
+
+    def remove_item(self, i):
+        if self.m.layers[i].origin or len(self.m.layers) == 1:
+            return self.note("A máscara original pode ser ocultada ou recolorida.")
+        self.checkpoint()
+        self.m.layers.pop(i)
+        self.i = min(self.i - int(i < self.i), len(self.m.layers) - 1)
+        self.active = self.layer.slot
         self.refresh()
 
     def shift(self, d):
@@ -883,48 +908,6 @@ class Window(QMainWindow):
             self.m.layers[self.i], self.m.layers[j] = self.m.layers[j], self.layer
             self.i = j
             self.refresh()
-
-    def rename(self):
-        name, ok = QInputDialog.getText(self, "Camada", "Nome", text=self.layer.name)
-        if ok and name.strip():
-            self.checkpoint()
-            self.layer.name = name.strip()
-            self.refresh()
-
-    def delete(self):
-        if len(self.m.layers) > 1:
-            self.checkpoint()
-            self.m.layers.pop(self.i)
-            self.i = max(0, self.i - 1)
-            self.active = self.layer.slot
-            self.refresh()
-        else:
-            self.note("Crie outra camada antes de excluir esta.")
-
-    def transfer(self, remove=False):
-        j = self.marks.currentRow()
-        if j < 0:
-            return self.note("Selecione uma marcação na lista.")
-        if not remove:
-            opts = {
-                f"{i + 1} • {l.name}": l
-                for i, l in enumerate(self.m.layers)
-                if i != self.i
-            }
-            if not opts:
-                return self.note("Crie uma camada de destino.")
-            key, ok = QInputDialog.getItem(
-                self, "Mover", "Camada de destino", list(opts), 0, False
-            )
-            if not ok:
-                return
-        if self.layer.vector or (not remove and opts[key].vector):
-            return self.note("Use Editar nós para alterar um vetor.")
-        self.checkpoint()
-        m = self.layer.marks.pop(j)
-        if not remove:
-            opts[key].marks.append(m)
-        self.refresh()
 
     def save_group(self):
         ids = np.flatnonzero(self.layer.mask(len(self.m.f))).astype("i")
@@ -958,54 +941,61 @@ class Window(QMainWindow):
             self.refresh()
 
     def flip_layer(self):
-        if self.layer.vector:
-            return self.note("Use Editar nós para alterar um vetor.")
-        self.checkpoint()
-        self.layer.marks.append(
-            Mark("Inversão", 2, np.arange(len(self.m.f), dtype="i"))
-        )
-        self.refresh()
+        self.mark(np.arange(len(self.m.f), dtype="i"), name="Inversão", operation=2)
 
-    def mark(self, ids, subtract=False, name=None):
-        if self.layer.vector is not None and (subtract or self.op.currentIndex() != 0):
-            self.v.prepared = None
-            return self.note("Edite os nós ou crie uma camada para subtrair.")
+    def mark(self, ids, subtract=False, name=None, operation=None):
         if not len(ids):
-            return self.note("Nenhuma face atingida. Aproxime ou refine a malha.")
-        self.checkpoint()
-        if self.v.prepared is not None:
-            self.m = self.v.prepared
-            self.v.load(self.m, False)
-        if self.layer.vector is not None or (
-            self.active != self.layer.slot
-            and not subtract
-            and self.op.currentIndex() == 0
-        ):
-            if self.layer.marks or self.layer.vector is not None:
-                self.i = len(self.m.layers)
-                self.m.layers.append(Layer(f"Camada {self.i + 1}", self.active))
-            else:
-                self.layer.slot = self.active
-        self.layer.visible = True
-        self.layer.marks.append(
-            Mark(
-                name or TOOLS[self.v.tool],
-                1 if subtract else self.op.currentIndex(),
-                ids,
-            )
+            return self.note("Nenhuma face atingida.")
+        out = self.v.prepared or self.m
+        op = (
+            operation
+            if operation is not None
+            else (1 if subtract else self.op.currentIndex())
         )
+        mask = np.zeros(len(out.f), bool)
+        mask[ids] = True
+        if op:
+            if self.layer.origin:
+                return self.note("Selecione um desenho para subtrair ou inverter.")
+            prev = out.layers[self.i].mask(len(out.f))
+            mask = (prev & ~mask) if op == 1 else (prev ^ mask)
+        try:
+            doc = (
+                direct.drawn_path(self.v) if not op and not name else None
+            ) or extract(out, mask)
+        except ValueError as err:
+            return self.note(str(err))
+        self.checkpoint()
+        if self.m is not out:
+            self.m = out
+            self.v.load(out, False)
+        if not op:
+            self.i = len(out.layers)
+            out.layers.append(
+                Layer(
+                    (name or TOOLS[self.v.tool]) + f" {self.i + 1}",
+                    self.active,
+                    filled=not self.blank.isChecked(),
+                )
+            )
+        self.layer.marks = [
+            Mark(name or TOOLS[self.v.tool], 0, np.flatnonzero(mask).astype("i"))
+        ]
+        self.layer.vector = doc
+        self.layer.visible = True
         self.refresh()
-        n = np.count_nonzero(self.m.slots()[ids] == self.layer.slot)
         self.note(
-            f"{len(ids)} faces atingidas   •   {self.layer.name}"
-            if n or subtract or self.op.currentIndex() != 0
-            else "Outra camada cobre a pintura. Mova esta camada para cima."
+            f"{self.layer.name} · {int(mask.sum())} faces · Selecione a geometria para editar os nós."
         )
 
     def fill(self, seed):
         loop = self.v.tool == 7
         slots = self.m.slots()
         barrier = self.layer.mask(len(self.m.f)) if loop else slots != slots[seed]
+        if loop and self.layer.folder:
+            for other in self.m.layers:
+                if other.folder == self.layer.folder and other.visible:
+                    barrier |= other.mask(len(slots))
         if loop and (not barrier.any() or barrier[seed]):
             return self.note("Clique dentro de uma borda já pintada na camada ativa.")
         ids = self.m.flood(seed, 180 if loop else self.spin.value(), barrier)

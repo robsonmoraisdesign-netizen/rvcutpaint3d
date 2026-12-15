@@ -32,13 +32,13 @@ for a, b in [
     drag(a, b)
 v.finish()
 print([len(m.ids) for m in w.layer.marks])
-assert len(w.layer.marks) == 3
+assert sum(not l.origin for l in w.m.layers) == 3
 w.slot(2)
-w.add()
+before_layers = len(w.m.layers)
 w.choose(0)
 drag((x - 120, y + 130), (x + 120, y + 130))
 w.back()
-assert len(w.layer.marks) == 0
+assert len(w.m.layers) == before_layers
 w.mode(True)
 for j in (-80, 80):
     for i in (-260, 260):
@@ -58,11 +58,12 @@ drag((x - 50, y - 40), (x + 50, y + 40))
 after = len(w.m.f)
 assert after > before
 w.back()
-assert len(w.m.f) == before and not w.layer.marks
+assert len(w.m.f) == before and all(l.origin for l in w.m.layers)
 w.restore(w.redo, w.undo)
 assert len(w.m.f) == after and len(w.layer.marks) == 1
+count = w.layer.mask(after).sum()
 w.flip_layer()
-assert w.layer.mask(after).sum() == after - len(w.layer.marks[0].ids)
+assert w.layer.mask(after).sum() == after - count
 w.back()
 w.load(demo(), "Teste")
 w.choose(1)
@@ -92,7 +93,7 @@ QTest.mousePress(v, Qt.LeftButton, pos=QPoint(x - 60, y - 50))
 for dx, dy in [(70, -50), (50, 50), (-70, 50)]:
     QTest.mouseMove(v, QPoint(x + dx, y + dy))
 QTest.mouseRelease(v, Qt.LeftButton, pos=QPoint(x - 60, y - 50))
-assert len(w.layer.marks) == 2
+assert sum(not l.origin for l in w.m.layers) == 2
 w.load(demo(), "Vaso de demonstração")
 w.choose(1)
 w.space.setCurrentIndex(1)

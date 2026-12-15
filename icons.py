@@ -20,12 +20,16 @@ def _dot(x, y, r=1.6):
 
 
 def _node(x, y):
-    return _solid(f"M{x-2} {y-2}h4v4h-4Z")
+    return _solid(f"M{x - 2} {y - 2}h4v4h-4Z")
 
 
 def _node_action(add):
     arc = _line("M3 18Q5 6 17 5") + _node(3, 18) + _node(17, 5)
     return arc + _line("M12 17H22" + ("M17 12V22" if add else ""))
+
+
+def _folder():
+    return _line("M2 18V6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z")
 
 
 def _cube(face=None):
@@ -41,6 +45,13 @@ def _cube(face=None):
 
 
 _ART = {
+    "select": _solid("M3 2L22 11L14 13L20 20L17 22L11 15L7 22Z"),
+    "folder": _folder(),
+    "folder_add": _folder() + _line("M8 13.5H16M12 9.5V17.5"),
+    "folder_remove": _folder() + _line("M8 13.5H16"),
+    "geometry": _line("M12 2L22 16L12 22L2 16ZM12 2V22M2 16L12 12L22 16"),
+    "clear_fill": _line("M2 15L14 3L22 11L12 21H8ZM8 9L16 17M12 21H22")
+    + _solid("M8 9L14 3L22 11L16 17Z"),
     "brush": _line("M8 13L17.8 3.1C20 1 23 4 20.9 6.2L11 16M13 8L16 11")
     + _solid("M1.5 21C5 19 2.4 13.2 8 12.5L11.5 16C11.1 21 7.9 22.2 1.5 21Z"),
     "pen": _line("M3 21L6 9L14 6L18 10L15 18ZM3 21L9 15M14 6L17 3L21 7L18 10")
@@ -67,9 +78,7 @@ _ART = {
     + _node(8, 8)
     + _node(20, 4)
     + _solid("M16 9C15 11 11 14 11 17A5 5 0 0 0 21 17C21 14 17 11 16 9Z"),
-    "show_all": _line(
-        "M2 14C7 6 17 6 22 14C17 22 7 22 2 14ZM5 6L3 4M12 4V2M19 6L21 4"
-    )
+    "show_all": _line("M2 14C7 6 17 6 22 14C17 22 7 22 2 14ZM5 6L3 4M12 4V2M19 6L21 4")
     + _dot(12, 14, 3.2),
     "isolate_color": _line("M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16")
     + _dot(12, 12, 4.4),
@@ -164,6 +173,8 @@ def _render(name, color, size):
             renderer.render(painter)
         bitmap.setDevicePixelRatio(scale)
         result.addPixmap(bitmap)
+        # Mantém a cor do desenho ao selecionar uma linha na árvore de objetos.
+        result.addPixmap(bitmap, QIcon.Selected)
         # Evita a conversão automática para cinza claro em temas escuros.
         muted = bitmap.copy()
         with QPainter(muted) as painter:
