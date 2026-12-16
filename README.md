@@ -1,4 +1,4 @@
-# RV PaintCut 3D 0.6
+# RV PaintCut 3D 0.7
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
@@ -36,7 +36,21 @@ Use **Selecionar**, a seta no topo da barra esquerda, para editar o modelo. Cada
 - Em **Geometrias**, crie pastas e arraste itens entre elas ou para **Sem pasta**. As pastas são de um nível e não mudam a ordem de pintura. Para ajustar a ordem, selecione o item e use as setas na aba **Opções**. Excluir uma pasta conserva seus desenhos.
 - Salve um **RVP** para preservar nós, alças, pastas e máscaras. Exporte em **3MF** para levar as cores por face ao fatiador. O projeto antigo mantém as curvas de projeção 0.4 como dados legados. Para editar em 3D, selecione as máscaras de origem ou crie uma nova geometria.
 
-O desktop continua funcionando localmente. O diretório `kernel` contém uma primeira função geométrica em Rust compilável para WebAssembly, ainda fora do caminho de produção. Veja [testes e limites](TESTES.md) e [processo de revisão](AGENTS.md).
+## Motor de máscaras em Rust
+
+Na versão portátil extraia a pasta inteira e execute Iniciar.cmd. Confira **Máscaras em Rust** no rodapé. O editor carrega a biblioteca local, verifica sua versão e faz uma seleção de teste. Se ela estiver ausente ou incompatível, aparece **Máscaras em NumPy** e a edição continua. Para diagnóstico, defina RVPAINT_NUMPY=1 antes de iniciar.
+
+O pincel e a classificação de contornos projetados, incluindo o laço, as formas e regiões varridas na edição de nós, usam o núcleo Rust. Ele divide os pontos em faixas de altura e examina apenas as faixas alcançadas por cada segmento. Formas de até oito pontos usam cálculo direto. A comunicação com o aplicativo usa lotes de até 131.072 pontos. A interface Qt, o refinamento, a visibilidade, a seleção por conectividade, o corte e os formatos continuam na arquitetura da 0.6. A separação entre geometria, pintura e interface foi inspirada na organização do [TextureCraft](https://github.com/storytold/texturecraft/blob/main/Cargo.toml).
+
+Para compilar a partir dos fontes, instale as dependências Python de requirements.txt e uma ferramenta Rust com Cargo. Na raiz do repositório execute
+
+```sh
+cargo test --manifest-path kernel/Cargo.toml
+cargo build --release --manifest-path kernel/Cargo.toml
+python main.py
+```
+
+O aplicativo procura primeiro a biblioteca ao lado de main.py e depois em kernel/target/release. Não copie DLLs de origem desconhecida. Para comparar os tempos, consulte [TESTES.md](TESTES.md).
 
 ## Abrir
 
@@ -68,7 +82,7 @@ Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda p
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.6
+## Limites da versão 0.7
 
 - Os nós são coordenadas 3D. A forma pintada é uma aproximação por faces. Ao mover um nó, a área varrida é projetada na superfície visível, com refinamento localizado. Para uma dobra ou um trecho oculto, gire a peça e faça outra edição. Em superfícies muito próximas, confira o lado atingido.
 - A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. As duas cores importadas recebem a mesma curva. Em desenhos separados, encaixe os dois extremos do trecho nos mesmos nós para compartilhar a borda. Sobrepor áreas sem coincidir os nós mantém os desenhos independentes. Projetos 0.5 com contornos já divergentes podem exigir nova importação do 3MF original. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. A forma de um pincel, de um laço ou de uma curva sobre uma superfície muito irregular é reconstruída pela borda da máscara. Os nós podem diferir dos pontos de entrada.

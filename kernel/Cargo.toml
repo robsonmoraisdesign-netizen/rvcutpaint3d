@@ -1,6 +1,6 @@
 [package]
 name = "paintcut_geometry"
-version = "0.3.0"
+version = "0.7.0"
 edition = "2021"
 publish = false
 
@@ -8,6 +8,6 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 strip = true

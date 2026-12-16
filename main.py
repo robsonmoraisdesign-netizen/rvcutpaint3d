@@ -3,6 +3,7 @@
 import sys, traceback, math
 from pathlib import Path
 import numpy as np
+import native_masks
 import manifold3d as md
 from PySide6.QtCore import Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QColor, QShortcut, QKeySequence
@@ -127,7 +128,7 @@ def demo():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.6")
+        self.setWindowTitle("RV PaintCut 3D   •   0.7")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -786,7 +787,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + " mm    •    RV PaintCut 3D  0.6"
+            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.7"
         )
 
     def detail(self):

@@ -72,3 +72,29 @@ Em Linux com Qt offscreen, execute `python -m unittest discover`, `python -m uni
 - Média prioridade. Formas sem preenchimento podiam desaparecer. Conferidos contorno sem faces, troca de ferramenta, gravação e reabertura RVP, encaixe, edição repetida por ambos os lados e desfazer. A revisão de interface exercitou os dez modos de forma. O ensaio de janela fixa evita que o pincel de teste caia fora do vaso em tela virtual pequena.
 - 52 testes de descoberta e 9 de regressão passaram, além do roteiro de interface. Em um 3MF com 1.120.124 faces e 12 máscaras de origem, uma edição mudou 751 faces, com partição completa e restauração por desfazer.
 - Ainda pendentes execução nativa no Windows, validação no fatiador e avaliação de junções complexas em outras malhas. A checagem do pacote cobre integridade, compilação sintática e comparação com os módulos do repositório.
+
+## 0.7 · primeira integração nativa
+
+Em Linux x86_64, Python 3.12 e Rust 1.86 com otimização 3. Execute a partir da raiz após compilar a biblioteca. Para repetir com NumPy, defina RVPAINT_NUMPY=1 na sessão.
+
+```sh
+python -m unittest discover
+python -m unittest qa_regression
+python gui_test.py
+python benchmark.py
+python benchmark_masks.py modelo.3mf ../checkout-0.6
+```
+
+O último argumento aponta para a versão 0.6 (15475cd7). Use apenas código local de confiança. O teste executa o módulo painting.py dessa revisão. O modelo particular de 1.120.124 faces não acompanha os fontes. Outro modelo altera a distribuição de pontos. A mediana usa seis repetições alternadas depois de aquecer os dois motores. Cada resultado é comparado com a referência.
+
+| Seleção | Máscara 0.6 | Máscara Rust | Projeção visível 0.6 | Projeção visível 0.7 |
+| --- | ---: | ---: | ---: | ---: |
+| Círculo | 37,72 ms | 5,66 ms | 111,54 ms | 95,55 ms |
+| Laço | 34,08 ms | 6,72 ms | 86,94 ms | 62,09 ms |
+| Pincel | 340,73 ms | 10,59 ms | 344,95 ms | 25,10 ms |
+
+As primeiras colunas classificam todos os centros projetados. As últimas usam Picker.project com filtro espacial, centros em cache e oclusão por raio. O traço sintético usa 512 pontos. As medições excluem refinamento, histórico e renderização. Resultados do Linux, sujeitos a variação.
+
+- Quatro testes de unidade em Rust e 67 testes Python com a biblioteca ativa. Em NumPy dois testes exclusivos da biblioteca são ignorados. Roteiro gráfico e seleção no vaso com 1.376.256 faces em ambos os modos, 27.594 faces selecionadas sem omissões nem extras.
+- A revisão independente comparou 599.880 classificações em cada motor com aritmética inteira. Corrigida a perda de tangências do pincel com distância exata ou coordenadas decimais. Raios inválidos são recusados. test_native.py cobre estes casos, buffers não contíguos, lotes, validação de dimensões e alternativa automática.
+- O pacote Win64 inclui paintcut_geometry.dll compilada para x86_64-pc-windows-gnu. Conferidos o formato, os símbolos e a integridade do ZIP. Abertura nativa no Windows e testes no fatiador pendentes. Use arquivos de origem confiável, pois descompactação e expansão de componentes muito grandes ainda podem consumir memória excessiva.

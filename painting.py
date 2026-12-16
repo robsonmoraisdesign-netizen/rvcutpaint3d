@@ -7,6 +7,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.spatial import cKDTree
 from core import edgekeys
+import native_masks
 
 
 class Picker:
@@ -85,6 +86,14 @@ def join_band(a, b):
 
 
 def polygon_test(points, poly):
+    result = native_masks.classify(points, poly)
+    return _polygon_numpy(points, poly) if result is None else result
+
+
+def _polygon_numpy(points, poly):
+    poly = np.asarray(poly, dtype=float)
+    if len(poly) < 3:
+        return np.zeros(len(points), bool)
     # Ray parity. Sort only candidate ordinates, including self-crossing polygons.
     low, high = poly.min(0), poly.max(0)
     result = np.zeros(len(points), bool)
@@ -105,6 +114,17 @@ def polygon_test(points, poly):
 
 
 def stroke_test(points, poly, r):
+    r = float(r)
+    if not np.isfinite(r) or r < 0:
+        raise ValueError("O raio precisa ser finito e não negativo.")
+    result = native_masks.classify(points, poly, r)
+    return _stroke_numpy(points, poly, r) if result is None else result
+
+
+def _stroke_numpy(points, poly, r):
+    poly = np.asarray(poly, dtype=float)
+    if not len(poly):
+        return np.zeros(len(points), bool)
     result = np.zeros(len(points), bool)
     bounds = np.flatnonzero(
         ((points >= poly.min(0) - r) & (points <= poly.max(0) + r)).all(1)
@@ -116,15 +136,28 @@ def stroke_test(points, poly, r):
     for a, b in zip(poly, np.vstack([poly[1:], poly[-1]])):
         d = b - a
         j = np.flatnonzero(
-            (np.abs(points[:, 0] - (a[0] + b[0]) / 2) <= abs(d[0]) / 2 + r)
-            & (np.abs(points[:, 1] - (a[1] + b[1]) / 2) <= abs(d[1]) / 2 + r)
+            (points[:, 0] >= min(a[0], b[0]) - r)
+            & (points[:, 0] <= max(a[0], b[0]) + r)
+            & (points[:, 1] >= min(a[1], b[1]) - r)
+            & (points[:, 1] <= max(a[1], b[1]) + r)
         )
         if not len(j):
             continue
         v = points[j] - a
-        t = np.clip((v @ d) / max(d @ d, 1e-24), 0, 1)
-        e = v - d * t[:, None]
-        valid[j] |= np.einsum("ij,ij->i", e, e) <= r * r
+        x, y = v.T
+        dot = x * d[0] + y * d[1]
+        length = d[0] * d[0] + d[1] * d[1]
+        cross = x * d[1] - y * d[0]
+        ex, ey = (points[j] - b).T
+        valid[j] |= np.where(
+            dot <= 0,
+            x * x + y * y <= r * r,
+            np.where(
+                dot >= length,
+                ex * ex + ey * ey <= r * r,
+                cross * cross <= r * r * length,
+            ),
+        )
     result[bounds] = valid
     return result
 

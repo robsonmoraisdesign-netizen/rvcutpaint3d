@@ -20,6 +20,10 @@ _PAGES = (
         "Escolha uma cor e desenhe na peça",
         (
             (
+                "Motor de máscaras",
+                "O rodapé indica o motor do pincel e dos contornos projetados. Se a biblioteca Rust estiver ausente ou incompatível, o programa usa NumPy automaticamente. Os projetos usam o mesmo formato.",
+            ),
+            (
                 "1. Escolha o filamento",
                 "Ative uma ferramenta de desenho e clique na cor da lista. A roda e o campo HEX alteram a cor em todos os locais que usam o filamento. Para criar outra cor, use Adicionar.",
             ),
