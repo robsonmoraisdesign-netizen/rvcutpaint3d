@@ -6,6 +6,7 @@ from PySide6.QtTest import QTest
 app = QApplication([])
 app.setStyleSheet(STYLE)
 w = Window()
+w.resize(1366, 768)
 w.show()
 app.processEvents()
 v = w.v

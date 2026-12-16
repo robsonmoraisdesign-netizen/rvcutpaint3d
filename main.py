@@ -30,6 +30,8 @@ from colorpanel import ColorPanel
 import direct
 from surface_paths import extract, extract_all
 from outliner import Outliner
+from sketch_panel import SketchPanel
+from shapes import SHAPE_OPTIONS, shape_icon
 from copy import copy
 
 TOOLS = [
@@ -125,7 +127,7 @@ def demo():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.5")
+        self.setWindowTitle("RV PaintCut 3D   •   0.6")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -194,22 +196,25 @@ class Window(QMainWindow):
         middle = QVBoxLayout()
         main.addLayout(middle, 1)
         views = row(middle)
-        self.tool_name = label(views, "Selecionar")
-        self.tool_name.setWordWrap(False)
-        self.size_label = label(views, "DIÂMETRO")
+        self.v = View()
+        self.sketch = SketchPanel(self.v)
+        self.tool_name = self.sketch.title
+        controls = self.sketch.controls
+        self.options = self.sketch.body
+        sizes = row(controls)
+        self.size_label = label(sizes, "DIÂMETRO")
         self.diameter = QDoubleSpinBox()
         self.diameter.setRange(0.05, 500)
         self.diameter.setSingleStep(0.25)
         self.diameter.setValue(4)
         self.diameter.setSuffix(" mm")
         self.diameter.setAccessibleName("Diâmetro do pincel em milímetros")
-        views.addWidget(self.diameter)
+        sizes.addWidget(self.diameter)
         self.spin = QSpinBox()
         self.spin.setRange(1, 180)
         self.spin.setValue(30)
-        views.addWidget(self.spin)
+        sizes.addWidget(self.spin)
         views.addStretch()
-        self.v = View()
         self.v.picked_face.connect(self.pick_face)
         self.v.dropped.connect(self.drop_color)
         self.v.curve_edit.connect(self.edit_curve)
@@ -225,12 +230,25 @@ class Window(QMainWindow):
             button(views, t, lambda y=y, p=p: self.v.camera(y, p))
         button(views, "Enquadrar", lambda: self.v.camera(self.v.yaw, self.v.pitch))
         views.addStretch()
-        self.options = QWidget()
-        controls = QHBoxLayout(self.options)
-        controls.setContentsMargins(0, 0, 0, 0)
+        self.shape = combo(controls, [])
+        self.shape.setAccessibleName("Forma do desenho")
+        self.shape.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.shape.setIconSize(QSize(18, 18))
+        self.shape_tool = None
+        self.shape_choices = {}
+        self.shape.currentIndexChanged.connect(self.settings)
+        poly = row(controls)
+        self.side_label = label(poly, "LADOS")
+        self.sides = QSpinBox()
+        self.sides.setRange(3, 128)
+        self.sides.setValue(6)
+        self.sides.setAccessibleName("Lados do polígono")
+        self.sides.valueChanged.connect(self.settings)
+        poly.addWidget(self.sides)
         self.space = combo(controls, ["Plano", "Snap na face"])
         self.space.setToolTip(
-            "Plano mantém a direção do primeiro clique. Snap prende os nós à malha."
+            "Plano mantém a direção do primeiro clique. Com Snap na face, as canetas "
+            "seguem a malha. Inicie pincel, laço e formas sobre a peça para projetar o desenho."
         )
         self.distance = QSpinBox()
         self.distance.setRange(-5000, 5000)
@@ -238,7 +256,9 @@ class Window(QMainWindow):
         self.distance.setToolTip(
             "Distância do plano ao centro do modelo, na direção da câmera inicial"
         )
-        controls.addWidget(self.distance)
+        plane = row(controls)
+        self.distance_label = label(plane, "DISTÂNCIA")
+        plane.addWidget(self.distance)
         self.contours = combo(
             controls, ["Um contorno", "Entre duas linhas", "Dois contornos"]
         )
@@ -250,6 +270,13 @@ class Window(QMainWindow):
             choice.setAccessibleName(title)
         self.distance.setMinimumWidth(94)
         self.distance.setAccessibleName("Distância do plano em milímetros")
+        self.magnet = QCheckBox("Snap em nós existentes")
+        self.magnet.setToolTip(
+            "Aproximar o cursor de um nó visível para encaixar o ponto."
+        )
+        self.magnet.toggled.connect(self.settings)
+        controls.addWidget(self.magnet)
+        controls.addWidget(self.blank)
         controls.addWidget(self.reverse)
         self.reverse.setToolTip(
             "Usar todas as faces fora do desenho, inclusive no verso"
@@ -258,14 +285,12 @@ class Window(QMainWindow):
         self.space.currentIndexChanged.connect(self.settings)
         self.distance.valueChanged.connect(self.settings)
         self.contours.currentIndexChanged.connect(self.settings)
-        middle.addWidget(self.options)
         self.step = label(middle, "", "step")
         self.step.setAlignment(Qt.AlignCenter)
         middle.addWidget(self.v, 1)
         actions = row(middle)
         self.hint = label(actions, "", "hint")
         actions.setStretch(0, 1)
-        actions.addWidget(self.blank)
         self.apply_btn = button(actions, "Concluir", lambda: self.v.finish(), "primary")
         self.point_back = button(
             actions, "Voltar um ponto", lambda: self.v.undo_point()
@@ -328,16 +353,16 @@ class Window(QMainWindow):
         self.op = combo(
             p, ["Somar à máscara", "Subtrair da máscara", "Alternar interior"]
         )
-        self.smooth = QCheckBox("Refinar bordas no plano")
+        self.smooth = QCheckBox("Refinar bordas")
         self.smooth.setToolTip(
-            "Subdivide apenas a vizinhança do contorno projetado. Ctrl+Z também desfaz a subdivisão."
+            "Subdivide a malha perto da borda desenhada. Ctrl+Z também desfaz a subdivisão."
         )
         self.smooth.setChecked(True)
-        self.smooth.toggled.connect(lambda v: setattr(self.v, "adaptive", v))
-        p.addWidget(self.smooth)
+        self.smooth.toggled.connect(self.settings)
+        controls.addWidget(self.smooth)
         self.through = QCheckBox("Atravessar o modelo")
-        p.addWidget(self.through)
-        self.through.toggled.connect(lambda v: setattr(self.v, "through", v))
+        controls.addWidget(self.through)
+        self.through.toggled.connect(self.settings)
         button(p, "Inverter máscara da camada", self.flip_layer)
         p.addStretch()
         p = QVBoxLayout(groups_tab)
@@ -411,8 +436,9 @@ class Window(QMainWindow):
             base.layers = []
             docs = extract_all(base)
             m.layers = []
-            for slot in np.unique(base.slots()).tolist():
-                ids = np.flatnonzero(base.slots() == slot).astype("i")
+            slots = base.slots()
+            for slot in np.unique(slots).tolist():
+                ids = np.flatnonzero(slots == slot).astype("i")
                 m.layers.append(
                     Layer(
                         f"Cor {slot + 1:02}",
@@ -440,7 +466,7 @@ class Window(QMainWindow):
         self.dirty = False
         self.filename.setText(name[:23] + ("…" if len(name) > 23 else ""))
         self.filename.setToolTip(name)
-        self.v.load(m)
+        self.v.load(m, redraw=False)
         self.mode(False, force=True)
         self.tabs.setCurrentIndex(0)
         self.refresh()
@@ -453,23 +479,48 @@ class Window(QMainWindow):
     def settings(self, *_):
         v = self.v
         pen = v.tool in (1, 2)
-        self.space.setEnabled(pen and not v.nodes and not v.pending)
-        self.space.setVisible(pen)
-        v.snap = v.cut < 0 and pen and self.space.currentIndex() == 1
-        v.multiple = self.contours.currentIndex() if 1 <= v.tool <= 5 else 0
-        v.offset = self.distance.value()
-        self.options.setVisible(v.cut < 0 and v.tool <= 5)
-        if v.tool == 0:
-            v.offset = 0
-        self.distance.setEnabled(not v.snap and not v.nodes and not v.pending)
-        self.distance.setVisible(not v.snap and v.tool != 0)
-        self.contours.setEnabled(v.tool != 0 and not v.nodes and not v.pending)
-        self.contours.setVisible(v.tool != 0)
-        self.smooth.setVisible(
-            not v.snap and 0 <= v.tool <= 5 and len(self.m.f) < 2000000
-        )
-        self.through.setEnabled(not v.snap and v.tool <= 5)
-        self.reverse.setEnabled(v.tool <= 5)
+        paint = v.cut < 0
+        drawing = paint and 0 <= v.tool <= 5
+        locked = bool(v.nodes or v.pending)
+        shape = v.tool in SHAPE_OPTIONS
+        if shape and self.shape_tool != v.tool:
+            with QSignalBlocker(self.shape):
+                self.shape.clear()
+                for text, key in SHAPE_OPTIONS[v.tool]:
+                    self.shape.addItem(shape_icon(key), text, key)
+                self.shape.setCurrentIndex(self.shape_choices.get(v.tool, 0))
+                self.shape_tool = v.tool
+        if shape:
+            self.shape_choices[v.tool] = self.shape.currentIndex()
+        v.shape_mode = self.shape.currentData() if shape else ""
+        v.sides = self.sides.value()
+        self.shape.setVisible(shape)
+        self.shape.setEnabled(not locked)
+        self.side_label.setVisible(v.shape_mode == "polygon")
+        self.sides.setVisible(v.shape_mode == "polygon")
+        self.sides.setEnabled(not locked)
+        self.space.setEnabled(not locked)
+        self.space.setVisible(drawing)
+        v.snap = drawing and self.space.currentIndex() == 1
+        can_snap_nodes = v.tool in (0, 1, 2, 3, 4, 5, 8)
+        self.magnet.setVisible(can_snap_nodes)
+        v.magnet = can_snap_nodes and self.magnet.isChecked()
+        v.blank = self.blank.isChecked()
+        v.multiple = self.contours.currentIndex() if drawing and v.tool else 0
+        plane = drawing and not v.snap
+        v.offset = self.distance.value() if plane else 0
+        self.distance.setEnabled(not locked)
+        self.distance.setVisible(plane)
+        self.distance_label.setVisible(plane)
+        self.contours.setEnabled(not locked)
+        self.contours.setVisible(drawing and v.tool != 0)
+        refine = drawing and not v.anchored and len(self.m.f) < 2000000
+        self.smooth.setVisible(refine)
+        self.through.setVisible(plane)
+        v.through = plane and self.through.isChecked()
+        v.adaptive = refine and self.smooth.isChecked()
+        self.reverse.setVisible(drawing)
+        self.reverse.setEnabled(drawing)
         self.size_label.setVisible(v.tool in (0, 6))
         self.size_label.setText("DIÂMETRO" if v.tool == 0 else "ÂNGULO MÁXIMO")
         self.spin.setAccessibleName(self.size_label.text())
@@ -522,12 +573,25 @@ class Window(QMainWindow):
         elif v.cut < 0 and v.multi == 2:
             self.hint.setText(
                 "Feche dois contornos. Com Snap, dê uma volta na peça em cada limite."
-                if v.snap
+                if v.anchored
                 else "Desenhe uma forma dentro da outra. A faixa recebe a cor."
             )
-        elif v.snap:
+        elif v.anchored:
             self.hint.setText(
                 "Clique na superfície. Gire com o botão direito. Feche no início ou com Enter. Ctrl cria um nó sobreposto."
+            )
+        elif shape:
+            self.hint.setText(
+                {
+                    "ellipse_center": "Arraste do centro até o canto da caixa da elipse.",
+                    "circle_radius": "Arraste do centro até a borda do círculo.",
+                    "circle_diameter": "Arraste de uma borda do círculo até a oposta.",
+                    "rect_center": "Arraste do centro até um canto do retângulo.",
+                    "square": "Arraste de um canto ao canto oposto do quadrado.",
+                    "rounded_rect": "Arraste na diagonal para criar um retângulo arredondado.",
+                    "capsule": "Arraste na diagonal para definir a caixa do rasgo.",
+                    "polygon": "Escolha o número de lados. Arraste do centro até um vértice.",
+                }.get(v.shape_mode, HELP[v.tool])
             )
         else:
             self.hint.setText(HELP[v.tool])
@@ -545,6 +609,8 @@ class Window(QMainWindow):
         if self.blank.isChecked() and v.cut < 0 and not v.review:
             self.apply_btn.setText("Concluir ↵")
         self.apply_btn.setAccessibleName(self.apply_btn.text().replace("↵", "").strip())
+        self.sketch.setVisible(paint or can_snap_nodes)
+        self.sketch.reflow()
 
     def drawing(self):
         return bool(self.v.nodes or self.v.pending or self.v.paths)
@@ -563,7 +629,7 @@ class Window(QMainWindow):
         self.v.pending = []
         self.v.reset()
         self.v.tool = i
-        self.tool_name.setText(TOOLS[i])
+        self.sketch.set_tool(TOOLS[i], self.tools[i].icon())
         self.contours.model().item(1).setEnabled(i not in (4, 5))
         if i in (4, 5) and self.contours.currentIndex() == 1:
             self.contours.setCurrentIndex(0)
@@ -682,7 +748,7 @@ class Window(QMainWindow):
             self.m.folders = folders
             self.m.layers, self.m.colors, self.m.groups = layers, colors, groups
             if self.m is not prev:
-                self.v.load(self.m, False)
+                self.v.load(self.m, False, redraw=False)
             self.dirty = True
             self.refresh()
 
@@ -699,6 +765,8 @@ class Window(QMainWindow):
     def show_curves(self):
         v = self.v
         v.guides = []
+        v.guide_key = None
+        v.snap_key = None
         for i, l in enumerate(self.m.layers):
             if not l.visible or not l.vector or l.vector.get("kind") != "surface":
                 continue
@@ -718,7 +786,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + " mm    •    RV PaintCut 3D  0.5"
+            + " mm    •    RV PaintCut 3D  0.6"
         )
 
     def detail(self):
@@ -797,11 +865,7 @@ class Window(QMainWindow):
     def at_face(self, face, drop=False):
         for i in reversed(range(len(self.m.layers))):
             l = self.m.layers[i]
-            if (
-                l.visible
-                and (l.filled or drop or not l.origin)
-                and l.mask(len(self.m.f))[face]
-            ):
+            if l.visible and (l.filled or drop or not l.origin) and l.contains(face):
                 return i
 
     def drop_color(self, face, slot):
@@ -826,7 +890,7 @@ class Window(QMainWindow):
             return self.note(str(e))
         self.checkpoint()
         self.m = out
-        self.v.load(out, False)
+        self.v.load(out, False, self.v.prepared_picker, False)
         self.refresh()
         self.v.anchor = anchor
         self.v.update()
@@ -944,7 +1008,7 @@ class Window(QMainWindow):
         self.mark(np.arange(len(self.m.f), dtype="i"), name="Inversão", operation=2)
 
     def mark(self, ids, subtract=False, name=None, operation=None):
-        if not len(ids):
+        if not len(ids) and not self.blank.isChecked():
             return self.note("Nenhuma face atingida.")
         out = self.v.prepared or self.m
         op = (
@@ -954,6 +1018,8 @@ class Window(QMainWindow):
         )
         mask = np.zeros(len(out.f), bool)
         mask[ids] = True
+        if not len(ids) and (op or not direct.drawn_path(self.v)):
+            return self.note("Nenhuma face atingida.")
         if op:
             if self.layer.origin:
                 return self.note("Selecione um desenho para subtrair ou inverter.")
@@ -968,12 +1034,17 @@ class Window(QMainWindow):
         self.checkpoint()
         if self.m is not out:
             self.m = out
-            self.v.load(out, False)
+            self.v.load(out, False, self.v.prepared_picker, False)
         if not op:
             self.i = len(out.layers)
+            title = (
+                self.shape.currentText()
+                if self.v.tool in (4, 5)
+                else TOOLS[self.v.tool]
+            )
             out.layers.append(
                 Layer(
-                    (name or TOOLS[self.v.tool]) + f" {self.i + 1}",
+                    (name or title) + f" {self.i + 1}",
                     self.active,
                     filled=not self.blank.isChecked(),
                 )

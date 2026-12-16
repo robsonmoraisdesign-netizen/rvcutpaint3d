@@ -55,3 +55,20 @@ python gui_test.py
 ```
 
 O ensaio integrado incluiu seleção na peça, giro, arraste de nó, preservação da partição de cores, desenhos sem cor, arraste de filamento para a peça e a pasta, desfazer e reabrir RVP. Verifique também uma pasta com itens ocultos e um projeto da versão anterior. Permanecem pendentes a execução no Windows e a conferência no fatiador.
+
+## 0.6 · 16 de dezembro de 2026
+
+Em Linux com Qt offscreen, execute `python -m unittest discover`, `python -m unittest qa_regression`, `python gui_test.py` e `python benchmark_edit.py .`. O último requer matplotlib e aceita outro diretório de código para comparar versões. Janela de 1366 × 768, vaso com dois refinamentos, 1.376.256 faces, deslocamento de 4,539 mm no mesmo nó. Resultados de uma execução da revisão independente, sujeitos a variação.
+
+| Operação | 0.5 | 0.6 |
+| --- | ---: | ---: |
+| Mediana de 24 movimentos | 4,05 ms | 1,17 ms |
+| Soltar o nó | 3.522 ms | 910 ms |
+| Mediana de 8 giros | 126 ms | 117 ms |
+| Faces criadas ao soltar | 19.176 | 21.154 |
+
+- Alta prioridade. Ao arrastar e trocar a cor selecionada, a versão anterior podia deixar uma faixa residual. O editor classifica as faces visíveis dos dois lados e atualiza as curvas coincidentes. No vaso, a comparação dos centroides com uma referência de 144 amostras por arco mediu 0,0000 mm² de omissão e 0,0031 mm² de excesso em 20,3149 mm² projetados. Não houve mudança no verso nem sobreposição ou lacuna nas máscaras de origem. A resolução dos triângulos ainda limita a borda.
+- Alta prioridade. Refinamento e reconstrução integral travavam a edição. Agora a subdivisão é local, a estrutura de interseções é reutilizada e o arraste redesenha os arcos em movimento. O giro e a geração de novas faces ainda têm custo alto. A edição da curva permite até sete passagens, com orçamento de 65 mil faces e malha inicial abaixo de 2 milhões.
+- Média prioridade. Formas sem preenchimento podiam desaparecer. Conferidos contorno sem faces, troca de ferramenta, gravação e reabertura RVP, encaixe, edição repetida por ambos os lados e desfazer. A revisão de interface exercitou os dez modos de forma. O ensaio de janela fixa evita que o pincel de teste caia fora do vaso em tela virtual pequena.
+- 52 testes de descoberta e 9 de regressão passaram, além do roteiro de interface. Em um 3MF com 1.120.124 faces e 12 máscaras de origem, uma edição mudou 751 faces, com partição completa e restauração por desfazer.
+- Ainda pendentes execução nativa no Windows, validação no fatiador e avaliação de junções complexas em outras malhas. A checagem do pacote cobre integridade, compilação sintática e comparação com os módulos do repositório.

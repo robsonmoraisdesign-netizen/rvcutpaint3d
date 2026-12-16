@@ -1,5 +1,6 @@
 import math
 import direct
+from shapes import shape_nodes
 import numpy as np
 from PySide6.QtCore import Qt, QPointF, Signal
 from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor
@@ -84,6 +85,13 @@ class View(QWidget):
         self.img = None
         self.m = None
         self.snap = False
+        self.shape_mode = ""
+        self.sides = 6
+        self.shift = False
+        self.blank = False
+        self.magnet = False
+        self.prepared_picker = None
+        self.guide_key = None
         self.offset = 0
         self.multiple = 0
         self.invert = False
@@ -95,22 +103,27 @@ class View(QWidget):
         self.review = None
         self.feedback = QColor("#12B294")
 
-    def load(self, m, fit=True):
+    def load(self, m, fit=True, picker=None, redraw=True):
         direct.set_curves(self, None)
         self.guides = []
         self.review = None
         self.m = m
         self.prepared = None
-        self.poly = polydata(m)
-        self.mapper.SetInputData(self.poly)
-        self.picker = Picker(m)
-        self.surface = None
+        if picker is not None and getattr(self, "picker", None) is picker:
+            picker.m = m
+        else:
+            self.poly = polydata(m)
+            self.mapper.SetInputData(self.poly)
+            self.surface = None
+        self.picker = picker or Picker(m)
+        self.prepared_picker = None
         self.clear()
         if fit:
             self.yaw, self.pitch = 0, 0.17
             self.mag = 1
             self.pan = np.zeros(2)
-        self.recolor()
+        if redraw:
+            self.recolor()
 
     def review_side(self, opposite=False):
         ids, alt, subtract = self.review
@@ -132,6 +145,7 @@ class View(QWidget):
         if self.review is not None:
             ids = self.review[0]
             self.rgb[ids] = self.rgb[ids] * 0.23 + np.array([255, 193, 66]) * 0.77
+        self.poly.GetCellData().SetScalars(numpy_to_vtk(self.rgb))
         self.render()
 
     def basis(self):
@@ -172,8 +186,6 @@ class View(QWidget):
         self.r.SetGradientBackground(True)
         self.r.SetBackground(0.085, 0.105, 0.145)
         self.r.SetBackground2(0.20, 0.24, 0.31)
-        colors = self.rgb
-        self.poly.GetCellData().SetScalars(numpy_to_vtk(colors))
         self.w.Render()
         f = vtkWindowToImageFilter()
         f.SetInput(self.w)
@@ -271,7 +283,12 @@ class View(QWidget):
         return self.m.center + self.plane[:, 2] * self.offset + a @ self.plane[:, :2].T
 
     def input_coord(self, pos):
+        if self.magnet:
+            pos = direct.magnetic(self, pos)
         uv = self.local(pos)
+        if self.snap and not self.anchored and (not self.nodes or self.tool in (0, 3)):
+            if self.picker.hit(uv, self.basis()) is None:
+                return None
         if self.anchored:
             hit = self.picker.hit(uv, self.basis())
             if hit is None:
@@ -288,15 +305,24 @@ class View(QWidget):
         hit = origin + direction * ((self.offset - n @ origin) / dot)
         return [self.plane[:, :2].T @ hit, np.zeros(2), -1]
 
+    def shape_controls(self, nodes):
+        return shape_nodes(
+            self.tool,
+            self.shape_mode,
+            nodes[0][0],
+            nodes[-1][0],
+            self.sides,
+            self.shift,
+        )
+
     def points(self, nodes, closed):
         if self.tool in (4, 5):
-            a, b = nodes[0][0], nodes[-1][0]
-            if self.tool == 4:
-                t = np.linspace(0, 2 * np.pi, 257)
-                return (a + b) * 0.5 + np.column_stack((np.cos(t), np.sin(t))) * (
-                    b - a
-                ) * 0.5
-            return np.array([a, [b[0], a[1]], b, [a[0], b[1]], a])
+            controls = self.shape_controls(nodes)
+            if not len(controls):
+                return np.array([nodes[0][0]])
+            return direct.sample(
+                controls, True, 48 if np.any(controls[:, 0] != controls[:, 1]) else 1
+            )
         if self.tool != 2:
             return np.array([n[0] for n in nodes] + ([nodes[0][0]] if closed else []))
         if len(nodes) < 2:
@@ -336,15 +362,30 @@ class View(QWidget):
                 painter.drawImage(0, 0, self.img)
             painter.setRenderHint(QPainter.Antialiasing)
             if self.cut < 0:
-                for pts in self.guides:
-                    vis = direct.visible(self, pts)
-                    screen = self.project(pts)
-                    for run in np.split(
-                        screen, np.flatnonzero(vis[:-1] != vis[1:]) + 1
-                    ):
-                        if len(run) > 1 and vis[0]:
-                            self.outline(painter, run, QColor("#FFD66B"), False, 1.6)
-                        vis = vis[len(run) :]
+                if self.guides:
+                    key = (
+                        id(self.guides),
+                        self.yaw,
+                        self.pitch,
+                        self.mag,
+                        *self.pan,
+                        self.width(),
+                        self.height(),
+                    )
+                    if self.guide_key != key:
+                        self.guide_lines = []
+                        for pts in self.guides:
+                            vis = direct.visible(self, pts)
+                            xy = self.project(pts)
+                            for run in np.split(
+                                xy, np.flatnonzero(vis[:-1] != vis[1:]) + 1
+                            ):
+                                if len(run) > 1 and vis[0]:
+                                    self.guide_lines.append(run)
+                                vis = vis[len(run) :]
+                        self.guide_key = key
+                    for run in self.guide_lines:
+                        self.outline(painter, run, QColor("#FFD66B"), False, 1.6)
                 direct.overlay(self, painter)
             for i, ps in enumerate(self.paths):
                 self.outline(
@@ -429,6 +470,9 @@ class View(QWidget):
             return self.reset()
         try:
             ps = self.points(self.nodes, closed)
+            if self.tool in (4, 5) and len(ps) < 4:
+                self.reset()
+                return self.notice.emit("Arraste para definir uma forma com área.")
             if self.cut >= 0:
                 self.paths.append(ps)
                 self.reset()
@@ -518,9 +562,28 @@ class View(QWidget):
                     if refined is not self.m:
                         self.prepared = refined
                         picker = Picker(refined)
-                ids = picker.project(self.plane, mask, self.through)
+                bounds = np.vstack((ps, first)) if self.multi == 2 else ps
+                border = radius if self.tool == 0 else 0
+                ids = picker.project(
+                    self.plane,
+                    mask,
+                    self.through,
+                    (bounds.min(0) - border, bounds.max(0) + border),
+                )
+                self.prepared_picker = picker if self.prepared else None
+                if (
+                    not len(ids)
+                    and self.blank
+                    and not self.snap
+                    and not self.multi
+                    and self.tool in (1, 2, 3, 4, 5)
+                ):
+                    self.prepared = self.prepared_picker = None
+                    self.selected.emit(ids, subtract)
+                    self.reset()
+                    return
             if not len(ids):
-                self.prepared = None
+                self.prepared = self.prepared_picker = None
                 return self.notice.emit(
                     "Sem faces na área. Amplie o contorno ou refine a malha."
                 )
@@ -533,7 +596,7 @@ class View(QWidget):
                 self.reset()
                 return self.notice.emit("A inversão deixou a seleção vazia.")
             self.selected.emit(ids, subtract)
-            self.prepared = None
+            self.prepared = self.prepared_picker = None
             self.pending = []
             self.reset()
         except ValueError as error:
@@ -601,7 +664,7 @@ class View(QWidget):
         if n is None:
             return self.notice.emit(
                 "Clique sobre a superfície."
-                if self.anchored
+                if self.snap
                 else "Gire a vista para enxergar o plano de desenho."
             )
         if self.tool in (1, 2):
@@ -617,6 +680,7 @@ class View(QWidget):
                 else "Pressione Enter para concluir a linha."
             )
         else:
+            self.shift = False
             self.nodes = [n]
             self.drag = ("draw",)
         self.changed.emit()
@@ -659,9 +723,7 @@ class View(QWidget):
                 if n is None:
                     return
                 if self.tool in (4, 5):
-                    if e.modifiers() & Qt.ShiftModifier:
-                        x, y = self.nodes[0][0]
-                        n[0][1] = y + math.copysign(abs(n[0][0] - x), n[0][1] - y)
+                    self.shift = bool(e.modifiers() & Qt.ShiftModifier)
                     self.nodes[1:] = [n]
                 elif length(n[0] - self.nodes[-1][0]) > self.factor():
                     self.nodes.append(n)

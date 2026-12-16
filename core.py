@@ -2,6 +2,7 @@
 
 import json, re
 from safeio import atomic_file
+from bisect import bisect_left
 from dataclasses import dataclass, field
 import numpy as np
 import manifold3d as md
@@ -17,6 +18,14 @@ class Mark:
     op: int
     ids: np.ndarray
 
+    def __post_init__(self):
+        # Face IDs represent a set. Queries use binary search, including on
+        # older projects where flood-fill results were stored in visit order.
+        ids = np.asarray(self.ids)
+        if ids.ndim == 1 and ids.dtype.kind in "iu" and np.any(ids[1:] <= ids[:-1]):
+            ids = np.unique(ids)
+        self.ids = ids
+
 
 @dataclass
 class Layer:
@@ -31,13 +40,31 @@ class Layer:
     filled: bool = True
     origin: bool = False
 
-    def mask(self, n):
-        a = np.zeros(n, bool)
+    def contains(self, face):
+        """Query a single face without allocating a model-sized mask."""
+        inverted = False
+        for mark in reversed(self.marks):
+            ids = mark.ids
+            i = bisect_left(ids, face)
+            if i < len(ids) and ids[i] == face:
+                if mark.op != 2:
+                    return (mark.op == 0) != inverted
+                inverted = not inverted
+        return inverted
+
+    def _write_mask(self, a):
+        if len(self.marks) == 1 and self.marks[0].op == 0:
+            a[self.marks[0].ids] = True
+            return
         for m in self.marks:
             if m.op == 2:
                 a[m.ids] ^= True
             else:
                 a[m.ids] = m.op == 0
+
+    def mask(self, n):
+        a = np.zeros(n, bool)
+        self._write_mask(a)
         return a
 
 
@@ -195,11 +222,36 @@ class Model:
     def slots(self):
         s = self.base.copy()
         s[s >= len(self.colors)] = 0
-        for l in self.layers:
-            if l.visible and l.filled:
-                for patch in l.under:
-                    s[patch.ids] = patch.op
-                s[l.mask(len(s))] = l.slot
+        scratch = None
+        for layer in self.layers:
+            if not layer.visible or not layer.filled:
+                continue
+            for patch in layer.under:
+                s[patch.ids] = patch.op
+            marks = layer.marks
+            if not marks:
+                continue
+            if len(marks) == 1:
+                if marks[0].op in (0, 2):
+                    s[marks[0].ids] = layer.slot
+                continue
+            if all(mark.op == 0 for mark in marks):
+                for mark in marks:
+                    s[mark.ids] = layer.slot
+                continue
+            # Subtractions and inversions affect their own layer only. Reuse
+            # a single scratch mask and clear only touched faces on sparse edits.
+            if scratch is None:
+                scratch = np.zeros(len(s), bool)
+            layer._write_mask(scratch)
+            if sum(len(mark.ids) for mark in marks) < len(s) // 8:
+                for mark in marks:
+                    ids = mark.ids
+                    s[ids[scratch[ids]]] = layer.slot
+                    scratch[ids] = False
+            else:
+                s[scratch] = layer.slot
+                scratch.fill(False)
         return s
 
     def refine(self):

@@ -154,10 +154,50 @@ def extract_all(m, slots=None):
         wanted.intersection_update(slots)
     docs = {}
     budget = MAX_SURFACE_NODES
-    for slot in sorted(wanted):
-        doc, budget = _document(
-            m, inner[labels == slot], outer[rim_labels == slot], budget
-        )
+
+    def add(owners, edges, rims):
+        nonlocal budget
+        owners = wanted.intersection(owners)
+        if not owners:
+            return
+        # A single simplification per interface prevents mismatched handles at junctions.
+        doc, remaining = _document(m, edges, rims, budget)
+        budget -= (budget - remaining) * len(owners)
+        if budget < 0:
+            raise ValueError("Mais de 500.000 nós de contorno.")
         if doc["paths"]:
-            docs[slot] = doc
+            for slot in sorted(owners):
+                target = docs.setdefault(
+                    slot, dict(kind="surface", paths=[], closed=[])
+                )
+                target["paths"].extend(doc["paths"])
+                target["closed"].extend(doc["closed"])
+
+    if len(inner):
+        starts = np.r_[0, np.flatnonzero(inner[1:] != inner[:-1]) + 1]
+        degree = np.diff(starts, append=len(inner))
+        groups = {}
+        for j in np.flatnonzero(degree != 2):
+            i = starts[j]
+            owners = tuple(sorted(set(labels[i : i + degree[j]].tolist())))
+            groups.setdefault(owners, []).append(inner[i])
+        i = starts[degree == 2]
+        if len(i):
+            pair = np.sort(
+                np.stack((labels[i], labels[i + 1]), 1).astype("int64"), axis=1
+            )
+            keys = (pair[:, 0] << 32) | pair[:, 1]
+            order = np.argsort(keys)
+            for g in np.split(order, np.flatnonzero(np.diff(keys[order])) + 1):
+                owners = tuple(pair[g[0]].tolist())
+                edges = inner[i[g]]
+                if owners in groups:
+                    edges = np.concatenate(
+                        [edges, np.asarray(groups.pop(owners), dtype=inner.dtype)]
+                    )
+                add(owners, edges, outer[:0])
+        for owners, keys in groups.items():
+            add(owners, np.asarray(keys, dtype=inner.dtype), outer[:0])
+    for slot in sorted(wanted):
+        add([slot], inner[:0], outer[rim_labels == slot])
     return docs

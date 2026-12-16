@@ -38,22 +38,43 @@ class Picker:
         weights = np.array([1 - u - v, u, v])
         return face, weights @ self.m.p[self.m.f[face]]
 
-    def project(self, basis, mask, through=False):
+    def project(self, basis, mask, through=False, bounds=None):
+        """Apply mask to projected centres, optionally restricted to an inclusive UV box."""
+        if bounds is not None:
+            box = np.asarray(bounds, float)
+            if (
+                box.shape != (2, 2)
+                or not np.isfinite(box).all()
+                or (box[0] > box[1]).any()
+            ):
+                raise ValueError("Limites de projeção inválidos.")
+            (x0, y0), (x1, y1) = box
         if self.centers is None:
             self.centers = np.empty((len(self.m.f), 3), np.float32)
             for i in range(0, len(self.m.f), 100000):
                 f = self.m.f[i : i + 100000]
-                self.centers[i : i + len(f)] = self.vertices[f].mean(1)
+                a, b, c = f.T
+                self.centers[i : i + len(f)] = (
+                    self.vertices[a] + self.vertices[b] + self.vertices[c]
+                ) / 3
         selected = []
         uv = basis[:, :2].astype("f") / self.scale
         for i in range(0, len(self.centers), 131072):
             c = self.centers[i : i + 131072]
-            j = np.flatnonzero(mask(c @ uv))
+            points = c @ uv
+            if bounds is None:
+                j = np.flatnonzero(mask(points))
+            else:
+                x, y = points.T
+                j = np.flatnonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
+                if not len(j):
+                    continue
+                j = j[np.flatnonzero(mask(points[j]))]
             if len(j) and not through:
                 first = self.cast(c[j], basis[:, 2])
                 j = j[first == i + j]
             selected.append((i + j).astype(np.int32))
-        return np.concatenate(selected)
+        return np.concatenate(selected) if selected else np.empty(0, dtype="i")
 
 
 def join_band(a, b):
@@ -330,6 +351,36 @@ def refine_stroke(m, basis, ps, radius, tolerance, budget=160000):
     )
 
 
+def _face_limits(uv, faces):
+    """Projected bounding boxes without gathering a large array of triangles."""
+    a, b, c = faces.T
+    x, y = uv.T
+    xa, xb, xc = x[a], x[b], x[c]
+    ya, yb, yc = y[a], y[b], y[c]
+    return (
+        np.minimum(np.minimum(xa, xb), xc),
+        np.minimum(np.minimum(ya, yb), yc),
+        np.maximum(np.maximum(xa, xb), xc),
+        np.maximum(np.maximum(ya, yb), yc),
+    )
+
+
+def _local_faces(uv, faces, low, high):
+    # Children cannot extend beyond their original face. Include all neighbours
+    # of these faces so a split on an outer edge reaches every incident face,
+    # including non-manifold or open meshes. One scan per edit, not per round.
+    near = np.zeros(len(uv), bool)
+    for i in range(0, len(faces), 100000):
+        batch = faces[i : i + 100000]
+        x0, y0, x1, y1 = _face_limits(uv, batch)
+        hit = (x1 >= low[0]) & (y1 >= low[1]) & (x0 <= high[0]) & (y0 <= high[1])
+        near[batch[hit]] = True
+    if not near.any():
+        return np.empty(0, dtype="i")
+    a, b, c = faces.T
+    return np.flatnonzero(near[a] | near[b] | near[c]).astype("i")
+
+
 def _refine_near(
     m, basis, boundary, tolerance, budget, radius=0.0, padding=None, rounds=5
 ):
@@ -340,20 +391,36 @@ def _refine_near(
         padding = 0.55 * tolerance
     low = boundary.mins - radius
     high = boundary.maxes + radius
-    p, f = m.p, m.f
-    parent = np.arange(len(f), dtype="i")
-    uv = (p - m.center) @ basis[:, :2].astype("f")
+    p = m.p
+    plane = basis[:, :2].astype("f")
+    uv = (p - m.center) @ plane
+    # Guard against float32 midpoint rounding at the projection boundary.
+    margin = 8 * np.spacing(np.float32(np.abs(m.center).max() + m.size))
+    local = _local_faces(uv, m.f, low - margin, high + margin)
+    if not len(local):
+        return m
+    parent = local
+    f = m.f[local]
+    limit = len(f) + budget
+    original = len(f)
     for _ in range(rounds):
         candidates = []
         for i in range(0, len(f), 100000):
-            tri = uv[f[i : i + 100000]]
-            lo, hi = tri.min(1), tri.max(1)
-            extent = (hi - lo).max(1)
+            x0, y0, x1, y1 = _face_limits(uv, f[i : i + 100000])
+            extent = np.maximum(x1 - x0, y1 - y0)
             check = np.flatnonzero(
-                (extent > tolerance) & (hi >= low).all(1) & (lo <= high).all(1)
+                (extent > tolerance)
+                & (x1 >= low[0])
+                & (y1 >= low[1])
+                & (x0 <= high[0])
+                & (y0 <= high[1])
             )
             if check.size:
-                d = boundary.query((lo[check] + hi[check]) * 0.5)[0]
+                center = (
+                    np.column_stack((x0[check] + x1[check], y0[check] + y1[check]))
+                    * 0.5
+                )
+                d = boundary.query(center)[0]
                 # Distance to the centreline changes by at most the half
                 # diagonal within this box. Ignore solid interiors and voids.
                 reach = 0.72 * extent[check]
@@ -363,7 +430,7 @@ def _refine_near(
         if not candidates:
             break
         ids = np.concatenate(candidates)
-        if not len(ids) or len(ids) * 3 + len(f) > len(m.f) + budget:
+        if not len(ids) or len(ids) * 3 + len(f) > limit:
             break
         keys = edgekeys(f[ids])
         if radius:
@@ -377,19 +444,29 @@ def _refine_near(
         splitmask = (pos < len(marked)) & (
             marked[np.minimum(pos, len(marked) - 1)] == edge
         )
-        if len(f) + splitmask.sum() > len(m.f) + budget:
+        if len(f) + splitmask.sum() > limit:
             break
         a, b = p[marked >> 32], p[marked & 0xFFFFFFFF]
         mid = (a + b) * 0.5
         if (mid == a).all(1).any() or (mid == b).all(1).any():
             break
         mid_idx = np.where(splitmask, pos + len(p), -1).reshape(3, -1).T.astype("i")
-        p = np.vstack([p, mid])
-        uv = np.vstack([uv, (mid - m.center) @ basis[:, :2].astype("f")])
+        if p is m.p:
+            # Reserve once. Every new midpoint consumes at least one extra face.
+            storage = np.empty((len(p) + budget, 3), dtype=p.dtype)
+            projected = np.empty((len(p) + budget, 2), dtype=uv.dtype)
+            storage[: len(p)] = p
+            projected[: len(p)] = uv
+        end = len(p) + len(mid)
+        storage[len(p) : end] = mid
+        projected[len(p) : end] = (mid - m.center) @ plane
+        p = storage[:end]
+        uv = projected[:end]
         flags = splitmask.reshape(3, -1).T
         code = flags[:, 0] * 1 + flags[:, 1] * 2 + flags[:, 2] * 4
         batches = []
         parents = []
+        original -= np.count_nonzero(code[:original])
         for key in range(8):
             j = np.flatnonzero(code == key)
             if not len(j):
@@ -412,17 +489,38 @@ def _refine_near(
                 parents.append(parent[j])
         f = np.vstack(batches)
         parent = np.concatenate(parents)
-    if f is m.f:
+    if p is m.p:
         return m
-    out = Model(p, f, m.base[parent], m.colors)
+    # Preserve the global face ordering of the previous full-mesh algorithm:
+    # unchanged originals in input order, followed by all generated children.
+    keep = np.ones(len(m.f), bool)
+    keep[local] = False
+    keep[parent[:original]] = True
+    survivors = np.flatnonzero(keep).astype("i")
+    children = parent[original:]
+    parent = np.concatenate((survivors, children))
+    f = np.vstack((m.f[survivors], f[original:]))
+    out = Model(p.copy(), f, m.base[parent], m.colors)
     out.warning = m.warning
     out.native = m.native
     out.folders = m.folders.copy()
 
+    # One lookup for every original face. A small mark should only pay for
+    # its own IDs and the newly created triangles, not the entire mesh.
+    renumber = np.cumsum(keep, dtype="i") - 1
+    touched = np.zeros(len(m.f), bool)
+
     def remap(ids):
-        keep = np.zeros(len(m.f), bool)
-        keep[ids] = True
-        return np.flatnonzero(keep[parent]).astype("i")
+        if not len(ids):
+            return np.empty(0, dtype="i")
+        ids = np.asarray(ids)
+        if not (ids[1:] > ids[:-1]).all():
+            ids = np.unique(ids)
+        untouched = renumber[ids[keep[ids]]]
+        touched[ids] = True
+        extra = np.flatnonzero(touched[children]).astype("i") + len(survivors)
+        touched[ids] = False
+        return np.concatenate((untouched, extra))
 
     out.layers = [
         Layer(

@@ -17,30 +17,30 @@ from PySide6.QtWidgets import (
 _PAGES = (
     (
         "&Pintura",
-        "Pinte vários detalhes com uma só cor",
+        "Escolha uma cor e desenhe na peça",
         (
             (
-                "Selecionar e pintar",
-                "Clique com a seta na peça para ver seus nós e sua cor. A roda altera o filamento inteiro. Use + Adicionar para criar outra cor. Arraste a amostra para o modelo, geometria ou pasta.",
+                "1. Escolha o filamento",
+                "Ative uma ferramenta de desenho e clique na cor da lista. A roda e o campo HEX alteram a cor em todos os locais que usam o filamento. Para criar outra cor, use Adicionar.",
             ),
             (
-                "Editar uma borda como curva",
-                "Arraste nós e alças na peça. Shift ao arrastar cria alças. Clique duas vezes na curva para inserir um nó. Delete remove o nó selecionado. Gire com o botão direito para editar outro lado. Ctrl+Z desfaz.",
+                "2. Ajuste o painel de desenho",
+                "Arraste o título para liberar a área que quer pintar. Clique duas vezes no título para recolher ou reabrir o painel. Use Plano para projetar. Com Snap na face, comece sobre a peça. As formas ainda são projetadas.",
             ),
             (
-                "Pincel, laço e formas",
-                "Cada desenho aditivo cria uma geometria. Ative Sem preenchimento para guardar só o contorno. Em Geometrias, crie uma pasta e arraste desenhos para dentro. Excluir a pasta preserva os desenhos.",
+                "3. Desenhe a máscara",
+                "Arraste com o pincel, laço ou uma forma e solte para aplicar a cor. Na Caneta e na Bézier, feche no primeiro ponto ou com Enter. Ative Sem preenchimento para guardar só o contorno.",
             ),
             (
-                "Preencher ou Interior",
-                "Preencher segue faces vizinhas da mesma cor até o limite de ângulo. Interior usa a geometria ativa ou as bordas visíveis da pasta como barreira.",
+                "Formas geométricas",
+                "Em Elipse, escolha o círculo por raio ou diâmetro. Em Retângulo, escolha Polígono regular, ajuste Lados (3 a 128) e arraste do centro até o primeiro vértice.",
             ),
             (
-                "Reutilize uma seleção",
-                "Na aba Grupos, salve a máscara da camada com um nome. Selecione outra camada e aplique o grupo. Salve o projeto .rvp para manter os grupos.",
+                "Colorir vários desenhos juntos",
+                "Em Geometrias, crie uma pasta, arraste os desenhos para dentro e solte uma cor da lista sobre a pasta. Excluir a pasta preserva os desenhos.",
             ),
         ),
-        "Se a cor não aparecer, verifique a visibilidade e a ordem das camadas. A camada de cima tem prioridade.",
+        "Se a pintura não aparecer, confira a visibilidade e a ordem das camadas. A de cima tem prioridade.",
     ),
     (
         "C&ontornos",
@@ -48,22 +48,26 @@ _PAGES = (
         (
             (
                 "1. Fixe os pontos na peça",
-                "Escolha a cor, ative Caneta ou Bézier e selecione Snap na face e Dois contornos. Na Bézier, arraste ao criar um ponto para ajustar a curva.",
+                "Escolha Caneta ou Bézier, a cor, Snap na face e Dois contornos. Clique na superfície junto à manga. Com a Bézier, arraste ao criar um ponto para curvar o traço.",
             ),
             (
-                "2. Dê a volta junto à manga",
-                "Clique na superfície para marcar o primeiro limite. Gire com o botão direito e continue. Feche no primeiro ponto ou pressione Enter.",
+                "2. Contorne o braço",
+                "Gire com o botão direito, continue o desenho e feche no primeiro ponto ou com Enter. Repita junto à luva na mesma malha. A faixa recebe a cor ao fechar o segundo limite.",
             ),
             (
-                "3. Repita junto à luva",
-                "Faça a segunda volta na mesma malha, sem cruzar a primeira. A cor aparece entre os limites quando você fecha o segundo contorno.",
+                "3. Corrija a borda",
+                "Com Selecionar, clique na peça e arraste um nó ou uma alça. Shift ao arrastar um nó cria alças. Clique duas vezes no segmento para inserir um nó. Delete remove o nó selecionado.",
             ),
             (
-                "Para pintar uma faixa só na frente",
-                "Use Plano e Entre duas linhas. Desative Atravessar o modelo. Trace duas linhas abertas com a caneta e pressione Enter após cada uma. A projeção segue a vista do primeiro clique.",
+                "Snap em nós existentes",
+                "Ao desenhar ou usar Selecionar, aproxime o ponto de um nó visível de outra geometria. Desative a opção para posicionar pontos próximos sem encaixe.",
+            ),
+            (
+                "Para pintar só a frente",
+                "Use Plano e Entre duas linhas. Desative Atravessar o modelo. Com a caneta, trace duas linhas abertas e pressione Enter após cada uma. A projeção segue a vista inicial.",
             ),
         ),
-        "Inverter inclui as faces fora do desenho, inclusive as do verso. Para mudar o que já pintou, use a inversão da máscara da camada.",
+        "Inverter inclui as faces fora do desenho, inclusive as do verso. Para guardar a seleção da camada, use Grupos → Salvar grupo e salve o projeto .rvp.",
     ),
     (
         "Co&rte",
@@ -109,6 +113,10 @@ _PAGES = (
                 "Desfaça ou refaça uma alteração. Durante o desenho, Ctrl + Z volta um ponto ou um contorno pendente.",
             ),
             (
+                "Roda de cores pelo teclado",
+                "Use Tab para chegar à roda. ← e → mudam o matiz. ↑ e ↓ ajustam o brilho. Com Shift, ↑ e ↓ ajustam a saturação. Enter aplica a cor e Esc cancela.",
+            ),
+            (
                 "Ctrl + O · Ctrl + S",
                 "Abra um modelo ou projeto e salve o trabalho em .rvp. Para enviar a pintura visível ao fatiador, exporte em 3MF.",
             ),
@@ -129,7 +137,7 @@ QDialog#rvHelp QTabBar::tab {
 }
 QDialog#rvHelp QTabBar::tab:hover {background:#494060;}
 QDialog#rvHelp QTabBar::tab:selected {background:#BDA3FF; color:#191329; font-weight:bold;}
-QDialog#rvHelp QTabBar::tab:selected:focus {border-color:#FFFFFF;}
+QDialog#rvHelp QTabBar::tab:selected:focus {border-color:#39275F;}
 QDialog#rvHelp QTextBrowser {
     color:#F4F1FF; background:#242135; border:2px solid transparent;
     padding:4px 12px; border-radius:8px; selection-background-color:#6940BC;
@@ -146,7 +154,7 @@ QDialog#rvHelp QPushButton:focus {border-color:#F3EDFF;}
 def _build_help(parent):
     dialog = QDialog(parent)
     dialog.setObjectName("rvHelp")
-    dialog.setWindowTitle("Guia rápido • RV PaintCut 3D")
+    dialog.setWindowTitle("Guia rápido • RV PaintCut 3D 0.6")
     dialog.setStyleSheet(_THEME)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(20, 16, 20, 16)

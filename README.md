@@ -1,14 +1,38 @@
-# RV PaintCut 3D 0.5
+# RV PaintCut 3D 0.6
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
+## Primeira pintura
+
+1. Pressione **Ctrl+O** para abrir um modelo ou use o vaso de demonstração. Selecione **Elipse** e uma cor na lista. Para criar uma cor, clique em **Adicionar**.
+2. No painel sobre a vista, escolha **Círculo por centro e raio**, **Plano** e **Um contorno**. Deixe **Sem preenchimento** e **Atravessar o modelo** desmarcados. Arraste do centro do círculo até a borda e solte para pintar.
+3. Repita em outros pontos. Em **Geometrias**, crie uma pasta e arraste os desenhos para dentro. Solte uma amostra de cor sobre a pasta para recolorir todos juntos.
+4. Pressione **Ctrl+S** para salvar o projeto. **F1** abre o guia local. Nele, **Ctrl+Tab** alterna as abas e **Esc** volta ao editor.
+
+## Painel de desenho
+
+Arraste o título do painel para afastá-lo do desenho. Um clique no botão da direita ou um duplo clique no título recolhe ou expande as opções. Pelo teclado, leve o foco ao botão com **Tab** e pressione **Espaço**. Algumas escolhas ficam bloqueadas até concluir ou cancelar o traçado.
+
+| Opção | Como usar |
+| --- | --- |
+| **Plano** | Desenhe na projeção da vista inicial. **Distância** desloca o plano em milímetros em relação ao centro do modelo. **Atravessar o modelo** inclui faces ocultas. |
+| **Snap na face** | Comece sobre o modelo. Na Caneta e na Bézier, os pontos ficam presos à superfície e o caminho segue a malha. Pincel e laço exigem contato. Nas formas, inicie sobre a peça e arraste até o tamanho desejado. O contorno é projetado e pode ultrapassar a silhueta. |
+| **Snap em nós existentes** | Aproxime o cursor de um nó visível de outra geometria para encaixar o ponto, inclusive ao usar **Selecionar**. O alcance é de 9 pixels. Desative para trabalhar com nós próximos sem encaixe. |
+| **Sem preenchimento** | Guarde o contorno em amarelo. Em Plano, uma forma simples sem preenchimento pode ficar até fora da peça. Sem faces no interior, o desenho fica apenas no RVP. Para colorir depois, arraste uma cor da lista até a geometria. |
+
+### Formas geométricas
+
+- Em **Elipse**, arraste entre cantos opostos da caixa ou a partir do centro. Para um círculo, escolha **Círculo por centro e raio** e arraste do centro até a borda, ou **Círculo por diâmetro** e arraste de uma borda até a oposta.
+- Em **Retângulo**, escolha dois cantos ou desenhe pelo centro. A lista também inclui **Quadrado**, **Retângulo arredondado**, **Rasgo / cápsula** e **Polígono regular**. No polígono, ajuste **Lados** de 3 a 128 (inicialmente 6) e arraste do centro até o primeiro vértice.
+- Segure **Shift** ao arrastar a caixa de uma elipse ou de um retângulo para igualar largura e altura.
+
 ## Máscaras de superfície e geometrias
 
-Abra o modelo com **Selecionar**, a seta no topo da barra esquerda. Cada filamento usado na malha original recebe uma máscara com as fronteiras de cor em 3D. A extração inclui o verso. Em uma peça fechada de uma única cor não há transição para traçar.
+Use **Selecionar**, a seta no topo da barra esquerda, para editar o modelo. Cada filamento usado na malha original recebe uma máscara com as fronteiras de cor em 3D. A extração inclui o verso. Em uma peça fechada de uma única cor não há transição para traçar.
 
-- Clique na peça para sincronizar a geometria, a lista e a roda HSV. Com a seta, clicar na lista escolhe a geometria visível mais alta daquela cor. Com uma ferramenta de desenho, a lista escolhe a cor do próximo traço. Ajustar a roda ou o campo HEX muda o filamento onde ele é usado. Use **+ Adicionar** para criar outra cor.
+- Clique na peça para sincronizar a geometria, a lista e a roda HSV. Com a seta, clicar na lista escolhe a geometria visível mais alta daquela cor. Com uma ferramenta de desenho, a lista escolhe a cor do próximo traço. Ajustar a roda ou o campo HEX muda o filamento onde ele é usado. Para ajustar pelo teclado, use Tab até a roda. As setas laterais mudam o matiz, as verticais mudam o brilho e Shift com as verticais altera a saturação. Enter confirma e Esc cancela.
 - Arraste um nó na superfície ou ajuste as alças. Shift ao arrastar um nó cria alças. Duplo clique no segmento insere um nó e Delete remove o selecionado. Gire com o botão direito e aproxime para ver nós muito próximos. Soltar aplica a edição. Ctrl+Z desfaz.
-- Cada desenho aditivo cria uma geometria. Ative **Sem preenchimento** para guardar só o contorno. Arraste uma cor da lista para a máscara, para um item da árvore ou para uma pasta. Soltar em uma região original preenche a área conectada daquela cor. Atribuir uma cor à pasta preserva a visibilidade de cada filho.
+- Cada desenho aditivo cria uma geometria. Arraste uma cor da lista para a máscara, para um item da árvore ou para uma pasta. Soltar em uma região original preenche a área conectada daquela cor. Atribuir uma cor à pasta preserva a visibilidade de cada filho.
 - Em **Geometrias**, crie pastas e arraste itens entre elas ou para **Sem pasta**. As pastas são de um nível e não mudam a ordem de pintura. Para ajustar a ordem, selecione o item e use as setas na aba **Opções**. Excluir uma pasta conserva seus desenhos.
 - Salve um **RVP** para preservar nós, alças, pastas e máscaras. Exporte em **3MF** para levar as cores por face ao fatiador. O projeto antigo mantém as curvas de projeção 0.4 como dados legados. Para editar em 3D, selecione as máscaras de origem ou crie uma nova geometria.
 
@@ -34,7 +58,9 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 **Para pintar só a faixa projetada**, use **Plano** e **Entre duas linhas**. Trace a primeira linha aberta e pressione Enter. Repita na outra borda. O programa liga as extremidades e aplica a cor. O plano fica paralelo à vista do primeiro clique, com distância em milímetros ao centro do modelo. O botão direito continua girando a câmera. O preenchimento usa a direção original de projeção. Desative Atravessar para proteger as faces ocultas. Para uma forma vazada, use Dois contornos no plano e desenhe um limite dentro do outro.
 
-**Para guardar uma seleção**, use uma camada vazia e desenhe nela. Na aba Grupos, clique em Salvar e dê um nome ao conjunto. Salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Aplique o grupo em outra camada com a operação desejada. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
+**Para guardar uma seleção**, selecione a geometria em **Geometrias** e use **Grupos → Salvar grupo**. Dê um nome ao conjunto e salve o projeto RVP. O grupo é uma cópia independente da máscara da camada. Para reutilizá-lo, escolha a operação em **Opções** e use **Grupos → Aplicar**.
+
+**Para inverter a região**, escolha se quer mudar o próximo desenho ou uma máscara pronta. A opção Inverter usa o complemento do próximo desenho em toda a malha, inclusive no verso. Inverter máscara da camada troca o que está pintado e o que está vazio na camada ativa.
 
 ## Separar o meio
 
@@ -42,13 +68,13 @@ Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda p
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.5
+## Limites da versão 0.6
 
 - Os nós são coordenadas 3D. A forma pintada é uma aproximação por faces. Ao mover um nó, a área varrida é projetada na superfície visível, com refinamento localizado. Para uma dobra ou um trecho oculto, gire a peça e faça outra edição. Em superfícies muito próximas, confira o lado atingido.
-- A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. Os desenhos adicionados ficam sobrepostos e independentes. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. A forma de um pincel, de um laço ou de uma curva sobre uma superfície muito irregular é reconstruída pela borda da máscara. Os nós podem diferir dos pontos de entrada.
+- A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. As duas cores importadas recebem a mesma curva. Em desenhos separados, encaixe os dois extremos do trecho nos mesmos nós para compartilhar a borda. Sobrepor áreas sem coincidir os nós mantém os desenhos independentes. Projetos 0.5 com contornos já divergentes podem exigir nova importação do 3MF original. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. A forma de um pincel, de um laço ou de uma curva sobre uma superfície muito irregular é reconstruída pela borda da máscara. Os nós podem diferir dos pontos de entrada.
 - Há limite de 500 mil nós por projeto e 15 filamentos. Use modelos de confiança. O carregamento e a edição de malhas densas podem demorar. A interface de edição está disponível no desktop.
-- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. O pincel usa até 12 passagens e 160 mil faces novas. O Snap continua seguindo as arestas. Desfazer reverte a pintura e esse refinamento juntos.
-- O Snap usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada.
+- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. O pincel usa até 12 passagens e 160 mil faces novas. Nas canetas, o Snap segue as arestas. Desfazer reverte a pintura e esse refinamento juntos.
+- Nas ferramentas Caneta e Bézier, o Snap na face usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada e permite encaixar em nós existentes. O preenchimento por região usa a face clicada.
 - A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.
 - O leitor e o gravador 3MF desta versão aceitam até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.
 - Abertura, exportação e operações geométricas podem bloquear a janela durante o cálculo. Trabalhe com cópias e salve antes de operações grandes. OBJ importa geometria, sem MTL.
