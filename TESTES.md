@@ -123,3 +123,12 @@ Uma execução de `python benchmark_edit.py .` por versão em 1366 × 768. Mesmo
 Na 0.8, a soma das áreas projetadas selecionadas e a referência por centroides deram 20,3376 mm² nas duas malhas. Nenhum centro indevido ou ausente, nenhuma face traseira pintada e nenhuma face com propriedade de cor duplicada ou ausente. Esse ensaio não garante erro zero para outras curvas. A edição grande ainda bloqueia a janela ao soltar. A mediana da seleção no modelo grande passou de 12,82 para 14,79 ms.
 
 Pendências incluem execução nativa no Windows, teste no Bambu Studio, validação em alta densidade, conectores, folgas e edição persistente de sólidos. A superfície de trabalho ainda acumula subdivisões. O Snap de caneta em 360 graus continua usando caminhos na malha.
+
+## 0.9 · pincel, desenho e corte
+
+No Linux com Qt offscreen, execute também `python -m unittest test_qa09 test_stroke09`. Testes adicionais de interface em `python gui_test.py` e `python gui_cut_test.py`.
+
+- Alta prioridade. O botão Cancelar alterava a altura da vista em 15 pixels e o centro em 7,5 pixels. A linha agora fica reservada. O teste verifica a projeção durante o gesto em pintura e corte.
+- Alta prioridade. Após arrastar um nó de pincel no cubo, 291 de 6.683 centros válidos divergiam da curva. Guardar o traçado e classificar pela silhueta eliminou as diferenças nesse ensaio. O revisor independente confirmou o teste. Depois de uma falha na sétima passagem paralela, o implementador repetiu os dez traços com o ajuste subpixel. A cota do revisor impediu a última repetição independente.
+- O teste do vaso usa um pincel de 4 mm, verifica o contato no centro do traço e ausência de tinta no verso. O teste de exportação verifica quantidade de peças e tamanho de cada STL nos quatro modos. O teste Qt confirma a soma dos volumes no cubo e o retorno à pintura.
+- Usar modelos de confiança. Não foi concluída a auditoria do consumo agregado de memória de arquivos compactados com componentes repetidos. Windows e a abertura no fatiador ainda precisam de validação.

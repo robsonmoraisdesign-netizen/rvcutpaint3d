@@ -109,7 +109,7 @@ def splash():
     p.drawPixmap(64, 48, render_svg("logo.svg", 372, 71))
     p.setPen(QColor("#BEB5DC"))
     p.drawText(74, 164, "Iniciando o editor 3D…")
-    p.drawText(386, 164, "0.8")
+    p.drawText(386, 164, "0.9")
     p.end()
     return QSplashScreen(pix)
 

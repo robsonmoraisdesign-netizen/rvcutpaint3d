@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import native_masks
 import manifold3d as md
-from PySide6.QtCore import Qt, QSize, QSignalBlocker
+from PySide6.QtCore import QEvent, Qt, QSize, QSignalBlocker
 from PySide6.QtGui import QColor, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -126,10 +126,22 @@ def demo():
     return m
 
 
+class CutDepth(QDoubleSpinBox):
+    """Keep editing keys local while the user types a depth."""
+
+    def event(self, event):
+        if event.type() == QEvent.ShortcutOverride and event.key() in (
+            Qt.Key_Return, Qt.Key_Enter, Qt.Key_Backspace, Qt.Key_Delete,
+        ):
+            event.accept()
+            return True
+        return super().event(event)
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.8")
+        self.setWindowTitle("RV PaintCut 3D   •   0.9")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -386,40 +398,70 @@ class Window(QMainWindow):
         r.addWidget(self.cutpanel)
         c = QVBoxLayout(self.cutpanel)
         c.setContentsMargins(0, 0, 0, 0)
-        label(c, "CORTE POR PROJEÇÃO")
-        self.kind = combo(
-            c,
-            [
-                "Faixa entre duas linhas",
-                "Contorno fechado ou anel",
-                "Duas extremidades",
-                "Região por cor",
-            ],
-        )
+        c.setSpacing(5)
+        label(c, "1   ESCOLHA O CORTE")
+        # Keep one shared mode index for the toolbar, keyboard and test drivers.
+        self.kind = QComboBox(self.cutpanel)
+        self.kind.hide()
         self.op.setAccessibleName("Operação de máscara")
         self.kind.setAccessibleName("Tipo de corte")
+        self.cut_modes = {}
+        options = [
+            ("cut_band", "Faixa entre duas linhas", "Separe a faixa do restante"),
+            ("cut_contour", "Contorno fechado ou anel", "Extraia uma forma ou anel"),
+            ("cut_ends", "Duas extremidades", "Separe as pontas e o meio"),
+            ("cut_color", "Região por cor", "Clique na cor do modelo"),
+        ]
+        self.kind.addItems([title for _, title, _ in options])
+        for i in (3, 1, 0, 2):
+            key, title, explanation = options[i]
+            b = button(c, title + "\n" + explanation, lambda i=i: self.set_cut_mode(i))
+            b.setCheckable(True)
+            b.setIcon(tool_icon(key, "#F5F3FC", 24))
+            b.setIconSize(QSize(24, 24))
+            b.setStyleSheet("QPushButton { text-align:left; padding:4px 8px; }")
+            b.setAccessibleName(title)
+            b.setAccessibleDescription(explanation)
+            b.setToolTip(explanation)
+            self.cut_modes[i] = b
         self.kind.setCurrentIndex(1)
         self.kind.currentIndexChanged.connect(lambda _: self.mode(True))
+        self.cut_heading = label(c, "2   DESENHE NO MODELO")
+        self.cut_tools = {}
+        for group in ((1, 2, 3), (4, 5)):
+            line = row(c)
+            for i in group:
+                b = button(line, TOOLS[i], lambda i=i: self.choose(i))
+                b.setCheckable(True)
+                b.setIcon(self.tools[i].icon())
+                b.setIconSize(QSize(16, 16))
+                b.setStyleSheet("QPushButton { padding:4px 2px; }")
+                b.setAccessibleName(TOOLS[i] + " para corte")
+                self.cut_tools[i] = b
         self.instructions = label(c, "", "hint")
-        self.npaths = label(c, "")
+        self.npaths = label(c, "", "step")
         cr = row(c)
         self.cut_back = button(cr, "Voltar um ponto", self.v.undo_point)
-        button(cr, "Limpar", self.v.clear)
-        self.depth = QDoubleSpinBox()
+        self.cut_clear = button(cr, "Limpar", self.v.clear)
+        self.depth = CutDepth()
         self.depth.setDecimals(2)
         self.depth.setRange(0, 10000)
         self.depth.setSingleStep(0.1)
         self.depth.setSpecialValueText("Atravessar a peça")
+        self.depth.setToolTip(
+            "Medida a partir do ponto mais frontal da região por cor "
+            "ou do modelo nos cortes desenhados. Zero atravessa a peça."
+        )
         self.depth.setSuffix(" mm")
         self.depth.setAccessibleName(
             "Profundidade em milímetros. Zero atravessa a peça."
         )
-        label(c, "PROFUNDIDADE")
+        label(c, "3   PROFUNDIDADE")
         c.addWidget(self.depth)
         self.run = button(c, "Pré-visualizar corte", self.slice, "primary")
         label(
             c,
-            "Zero atravessa a peça. A profundidade parte do plano frontal da região por cor ou do modelo nos demais modos. Confira o encaixe na prévia. O ZIP contém os STL alinhados.",
+            "Zero atravessa a peça. Na prévia, confira os sólidos e exporte os STL em ZIP.",
             "hint",
         )
         r.setStretch(1, 1)
@@ -472,6 +514,11 @@ class Window(QMainWindow):
         self.m = m
         self.i = len(m.layers) - 1
         self.active = self.layer.slot
+        if len(m.layers) == 1 and self.layer.origin and len(m.colors) > 1:
+            # Ensure the first stroke on an unpainted STL is easy to see.
+            rgb = np.array([QColor(c).getRgb()[:3] for c in m.colors])
+            distances = ((rgb - rgb[self.active]) ** 2).sum(axis=1)
+            self.active = int(distances.argmax())
         self.op.setCurrentIndex(0)
         with QSignalBlocker(self.blank):
             self.blank.setChecked(False)
@@ -529,7 +576,7 @@ class Window(QMainWindow):
         self.distance_label.setVisible(plane)
         self.contours.setEnabled(not locked)
         self.contours.setVisible(drawing and v.tool != 0)
-        refine = drawing and not v.anchored and len(self.m.f) < 2000000
+        refine = drawing and not v.anchored and (native_masks.surface is not None or len(self.m.f) < 2000000)
         self.smooth.setVisible(refine)
         self.through.setVisible(plane)
         v.through = plane and self.through.isChecked()
@@ -547,6 +594,7 @@ class Window(QMainWindow):
             self.ub.setEnabled(bool(self.undo or v.nodes or v.paths or v.pending))
         if v.cut >= 0:
             text = (
+                "Desenhe um contorno" if v.cut == 1 and not v.paths else
                 "Desenhe o primeiro limite"
                 if not v.paths
                 else "Desenhe o segundo limite"
@@ -577,9 +625,13 @@ class Window(QMainWindow):
             self.apply_btn.setText("Pintar faixa ↵" if v.multi else "Pintar ↵")
         if v.cut >= 0:
             self.hint.setText(
-                "Desenhe de fora a fora. Enter conclui a linha."
-                if v.cut == 0
-                else "Feche o limite para definir o recorte."
+                {
+                    1: "Clique nos pontos. Enter conclui cada traço.",
+                    2: "Clique e arraste para curvar. Enter conclui cada traço.",
+                    3: "Arraste à mão livre e solte para concluir.",
+                    4: "Arraste para desenhar. Shift cria um círculo.",
+                    5: "Arraste para desenhar. Shift cria um quadrado.",
+                }.get(v.tool, "Escolha uma ferramenta de desenho.")
             )
         elif v.multi == 1:
             self.hint.setText(
@@ -628,7 +680,9 @@ class Window(QMainWindow):
             )
         self.blank.setVisible(v.cut < 0 and v.tool != 8)
         self.point_back.setVisible(v.tool in (1, 2) or bool(v.pending))
-        self.escape.setVisible(bool(v.nodes or v.pending))
+        # Reserve the action row before pressing the mouse. A height change
+        # during a drag changes the projection scale and displaces the result.
+        self.escape.setVisible(v.tool <= 5 or bool(v.nodes or v.pending))
         if self.blank.isChecked() and v.cut < 0 and not v.review:
             self.apply_btn.setText("Concluir ↵")
         self.apply_btn.setAccessibleName(self.apply_btn.text().replace("↵", "").strip())
@@ -639,6 +693,8 @@ class Window(QMainWindow):
         return bool(self.v.nodes or self.v.pending or self.v.paths)
 
     def choose(self, i, force=False):
+        if not force and i in self.cut_tools:
+            self.cut_tools[i].setChecked(i == self.v.tool)
         if not force and not self.tools[i].isEnabled():
             return
         if not force and i == self.v.tool:
@@ -661,12 +717,19 @@ class Window(QMainWindow):
         self.hint.setText(HELP[i])
         for j, b in enumerate(self.tools):
             b.setChecked(i == j)
+        for j, b in self.cut_tools.items():
+            b.setChecked(i == j)
+            b.setVisible(self.v.cut != 3 and (j <= 3 or self.v.cut != 0))
         self.spin.setVisible(i == 6)
         self.diameter.setVisible(i == 0)
         self.spin.setSuffix("°" if i == 6 else " px")
         self.settings()
         self.show_curves()
         self.v.update()
+
+    def set_cut_mode(self, index):
+        self.cut_modes[index].setChecked(self.v.cut == index)
+        self.kind.setCurrentIndex(index)
 
     def mode(self, cut, force=False):
         desired = self.kind.currentIndex() if cut else -1
@@ -695,16 +758,26 @@ class Window(QMainWindow):
         self.paintpanel.setVisible(not cut)
         self.cutpanel.setVisible(cut)
         self.v.cut = self.kind.currentIndex() if cut else -1
+        for index, option in self.cut_modes.items():
+            option.setChecked(index == self.v.cut)
+        self.cut_heading.setText(
+            "2   SELECIONE NO MODELO" if self.v.cut == 3 else "2   DESENHE NO MODELO"
+        )
         self.v.clear()
         self.instructions.setText(
             [
-                "Use duas linhas abertas. Comece e termine fora da peça. Pressione Enter depois de cada linha.",
+                "Trace duas linhas de fora a fora. Comece e termine fora da peça.",
                 "Faça um contorno fechado. Para um anel, desenhe outro dentro dele.",
                 "Cubra cada extremidade com uma forma fechada. A parte que sobrar será o meio.",
-                "Clique na cor. A região conectada será projetada pela vista atual. Clique em outra para trocar.",
+                "Gire antes de clicar. A seleção inclui a região conectada da mesma cor. Limpar libera a rotação.",
             ][self.kind.currentIndex()]
         )
         for j, b in enumerate(self.tools):
+            if cut and 1 <= j <= 5:
+                b.setToolTip(TOOLS[j] + " · Traçar limite de corte")
+            else:
+                b.setToolTip(TOOLS[j] + " · " + HELP[j])
+            b.setAccessibleDescription(b.toolTip())
             b.setEnabled(
                 j == 8
                 if self.v.cut == 3
@@ -717,9 +790,15 @@ class Window(QMainWindow):
         self.settings()
         n = len(self.v.paths)
         mode = self.v.cut
-        ready = not self.v.nodes and n >= (1 if mode in (1, 3) else 2)
+        ready = mode >= 0 and not self.v.nodes and n >= (1 if mode in (1, 3) else 2)
+        if self.v.nodes and self.v.tool in (1, 2):
+            missing = (2 if mode == 0 else 3) - len(self.v.nodes)
+        else:
+            missing = 0
         if mode == 3:
             text = "Região selecionada" if n else "Selecione uma região"
+        elif missing > 0:
+            text = "Adicione mais um ponto" if missing == 1 else "Adicione mais dois pontos"
         elif self.v.nodes:
             text = (
                 "Enter conclui o traço"
@@ -730,8 +809,15 @@ class Window(QMainWindow):
             text = "1 contorno pronto · segundo opcional"
         else:
             text = f"{n} de 2 limites" if mode != 1 or n else "Desenhe um contorno"
+        if ready and mode != 1:
+            text = "Prévia disponível"
+        elif mode in (0, 2) and not self.v.nodes:
+            text = "Desenhe o segundo limite" if n else "Desenhe o primeiro limite"
         self.npaths.setText(text)
         self.cut_back.setVisible(mode != 3)
+        self.cut_back.setEnabled(self.drawing())
+        self.cut_clear.setEnabled(self.drawing())
+        self.run.setAccessibleDescription(text)
         self.run.setEnabled(ready)
 
     def slice(self):
@@ -854,7 +940,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.8"
+            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.9"
         )
 
     def detail(self):
@@ -929,10 +1015,15 @@ class Window(QMainWindow):
         if self.v.cut == 3:
             try:
                 paths, front = region_paths(self.m, face, self.v.basis())
-            except ValueError as error:
-                self.v.clear()
+            except (ValueError, RuntimeError) as error:
+                self.npaths.setText(str(error) + (" Seleção anterior mantida." if self.v.paths else ""))
                 return self.note(str(error))
             self.v.paths, self.v.cut_front = paths, front
+            if self.depth.value() == 0 and np.ptp(self.m.slots()) == 0:
+                # A full projection of a single-colour piece leaves no remainder.
+                span = np.ptp((self.m.p - self.m.center) @ self.v.basis()[:, 2])
+                self.depth.setValue(max(.01, round(float(span) * .5, 2)))
+                self.note("Modelo de uma cor. Sugerida metade da profundidade. Ajuste antes da prévia.")
             self.v.changed.emit()
             self.v.update()
             return

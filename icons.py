@@ -116,6 +116,19 @@ _ART = {
     + _solid("M9 15H13V21Q13 22.5 11 22.5Q9 22.5 9 21Z"),
     "cut": '<circle cx="6" cy="6" r="3.4"/><circle cx="6" cy="18" r="3.4"/>'
     + _line("M8.7 8L21 20M8.7 16L21 4"),
+    "cut_band": _line("M3 7V3H21V7M3 17V21H21V17")
+    + _solid("M3 9H21V15H3Z")
+    + _line("M1.5 9H22.5M1.5 15H22.5"),
+    "cut_contour": '<circle cx="12" cy="12" r="9"/>'
+    + '<circle cx="12" cy="12" r="4.5"/>'
+    + _node(12, 3)
+    + _node(21, 12)
+    + _node(12, 21)
+    + _node(3, 12),
+    "cut_ends": _solid("M1 6H6V18H1ZM18 6H23V18H18Z")
+    + _line("M9 6H15V18H9Z"),
+    "cut_color": _line("M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15")
+    + _solid("M12 4C10 8 6.5 11 6.5 14A5.5 5.5 0 0 0 17.5 14C17.5 11 14 8 12 4Z"),
     "front": _cube("front"),
     "top": _cube("top"),
     "side": _cube("side"),
@@ -150,6 +163,9 @@ _ART = {
     + _line("M9 9C9 5 16 5 15 9.5C14.5 11.5 12 11 12 14")
     + _dot(12, 17.3, 1.2),
 }
+
+
+_ART["cut_ring"] = _ART["cut_contour"]
 
 
 @lru_cache(maxsize=192)

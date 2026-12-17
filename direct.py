@@ -434,7 +434,12 @@ def update_mask(v, index, k, old, new):
             if not len(ids) and target.filled:
                 raise ValueError("Nenhuma superfície visível para a pintura.")
             uv = pick.centers[ids] @ basis[:, :2] / pick.scale
-            mask[ids] = polygon_test(uv, silhouette)
+            inside = polygon_test(uv, silhouette)
+            for h, path in enumerate(target.vector["paths"]):
+                if h != k:
+                    other_ring = sample(np.asarray(path), True, density)
+                    inside ^= polygon_test(uv, (other_ring - m.center) @ basis[:, :2])
+            mask[ids] = inside
             target.marks = [Mark("Curva 3D", 0, np.flatnonzero(mask).astype("i"))]
             for i in mates:
                 other = out.layers[i]
@@ -593,6 +598,15 @@ def lift(v, uv):
 
 
 def drawn_path(v):
+    if v.tool == 0 and getattr(v, "ink", None) and not v.invert and not v.through:
+        paths = []
+        for ring in v.ink:
+            xyz, ok = lift(v, ring)
+            if not ok.all() and not v.blank:
+                return
+            paths.append(np.repeat(xyz[:, None], 3, axis=1).tolist())
+        return dict(kind="surface", paths=paths, closed=[True] * len(paths),
+                    sketch=True, free=bool(v.blank and not v.snap))
     if (
         v.cut >= 0
         or v.multi

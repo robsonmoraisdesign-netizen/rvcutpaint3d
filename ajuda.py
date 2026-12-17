@@ -32,8 +32,12 @@ _PAGES = (
                 "Arraste o título para liberar a área que quer pintar. Clique duas vezes no título para recolher ou reabrir o painel. Use Plano para projetar. Com Snap na face, comece sobre a peça. As formas ainda são projetadas.",
             ),
             (
-                "3. Desenhe a máscara",
-                "Arraste com o pincel, laço ou uma forma e solte para aplicar a cor. Na Caneta e na Bézier, feche no primeiro ponto ou com Enter. Ative Sem preenchimento para guardar só o contorno.",
+                "3. Use o pincel",
+                "Ajuste Diâmetro em milímetros. Pressione sobre a peça, arraste e solte para aplicar a cor. Gire a peça para conferir as bordas. Use Ctrl + Z para desfazer a pincelada.",
+            ),
+            (
+                "Laço livre, Caneta e Bézier",
+                "Arraste o laço em volta da área e solte. Na Caneta, clique nos cantos. Na Bézier, arraste ao criar um ponto para ajustar a curva. Feche no primeiro ponto ou pressione Enter. Com Sem preenchimento, o desenho fica guardado em Geometrias.",
             ),
             (
                 "Formas geométricas",
@@ -75,26 +79,42 @@ _PAGES = (
     ),
     (
         "Co&rte",
-        "Separe uma peça em arquivos STL",
+        "Como separar uma peça em arquivos STL",
         (
             (
-                "Prepare a vista",
-                "Use uma malha fechada. Gire a peça antes de começar. A rotação fica bloqueada durante o corte, com profundidade opcional. Em Região por cor, clique na peça para projetar a área conectada. Confira o resultado na prévia.",
+                "1. Escolha a vista e o tipo de corte",
+                "Use um sólido fechado. Gire até ver de frente a área desejada. O corte segue a direção da vista. Escolha uma das quatro operações abaixo.",
             ),
             (
-                "Faixa entre duas linhas",
-                "Com a caneta, desenhe duas linhas abertas, começando e terminando fora da peça. Pressione Enter após cada linha para separar a faixa do restante.",
+                "Região por cor",
+                "Clique diretamente na parte colorida da peça. A seleção acompanha a região conectada da mesma cor. Para trocar, clique em outra região. Confira a projeção na prévia, pois ela pode alcançar outras partes atrás da seleção.",
             ),
             (
                 "Contorno fechado ou anel",
-                "Desenhe um limite fechado para extrair uma região. Para recortar um anel, acrescente um segundo limite dentro do primeiro.",
+                "Desenhe a área a destacar. Um contorno basta. Para obter um anel, acrescente um segundo contorno dentro do primeiro antes de abrir a prévia.",
+            ),
+            (
+                "Faixa entre duas linhas",
+                "Desenhe uma linha aberta de fora a fora da peça. Repita do outro lado da faixa. O espaço entre as linhas será separado do restante. Use Caneta, Bézier ou Laço livre.",
             ),
             (
                 "Duas extremidades",
-                "Cubra cada ponta com uma forma fechada. O resultado inclui as duas extremidades e o meio em três arquivos.",
+                "Cubra uma ponta da peça com um contorno fechado. Cubra a outra com o segundo contorno. A prévia mostra as duas pontas e o meio em três peças.",
+            ),
+            (
+                "2. Conclua cada traçado",
+                "Na Caneta ou Bézier, pressione Enter após cada limite. São necessários dois pontos para uma linha aberta e três para fechar. No Laço livre, na Elipse e no Retângulo, arraste e solte. Em Região por cor, basta clicar na peça.",
+            ),
+            (
+                "3. Defina a profundidade",
+                "Deixe zero para atravessar a peça. Um valor em milímetros cria um fundo plano, medido a partir da frente do modelo ou, em Região por cor, da frente da região. Confira se há material suficiente para o recorte.",
+            ),
+            (
+                "4. Confira antes de exportar",
+                "Clique em Pré-visualizar corte. Gire com o botão direito. Escolha uma peça na lista de volumes e desmarque Outras peças transparentes para vê-la isolada. Esc retorna ao desenho com os limites preservados. Exportar peças (.zip) salva todos os STL alinhados, sem cores.",
             ),
         ),
-        "Clique em Pré-visualizar corte. Confira cada sólido e escolha Exportar peças (.zip). Esc volta ao desenho. O ZIP contém as peças alinhadas, sem cores. Salve a pintura em .rvp para editar depois.",
+        "Se a prévia estiver desativada, confira se falta concluir um traçado ou definir o segundo limite. Use Limpar para recomeçar em outra vista. O projeto .rvp guarda a pintura e os vetores. Os limites de corte são temporários.",
     ),
     (
         "&Navegação",
@@ -158,7 +178,7 @@ QDialog#rvHelp QPushButton:focus {border-color:#F3EDFF;}
 def _build_help(parent):
     dialog = QDialog(parent)
     dialog.setObjectName("rvHelp")
-    dialog.setWindowTitle("Guia rápido • RV PaintCut 3D 0.6")
+    dialog.setWindowTitle("Guia rápido • RV PaintCut 3D")
     dialog.setStyleSheet(_THEME)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(20, 16, 20, 16)
@@ -189,6 +209,9 @@ def _build_help(parent):
             html += f"<p><b>{escape(key)}</b><br>{escape(description)}</p>"
         view.setHtml(html + f"<p><b>Dica</b> &nbsp;{escape(tip)}</p>")
         tabs.addTab(view, tab)
+
+    if getattr(getattr(parent, "v", None), "cut", -1) >= 0:
+        tabs.setCurrentIndex(2)
 
     footer = QHBoxLayout()
     hint = QLabel("Ctrl + Tab alterna as abas. Esc fecha o guia.")

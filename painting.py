@@ -625,3 +625,45 @@ def conform(m, basis, paths, closed=True):
     keep = np.ones(len(m.f), bool)
     keep[children] = False
     return _inherit(m, p, np.vstack((m.f[keep], new)), keep, children)
+
+
+def brush_paths(points, radius, pixel):
+    """Union of round sweeps. Keep holes when a stroke loops back on itself."""
+    import manifold3d as md
+
+    p = np.asarray(points, float)
+    if (p.ndim != 2 or p.shape[1] != 2 or not 0 < len(p) <= 30000
+            or not np.isfinite(p).all() or not 0 < radius < 1e6 or not pixel > 0):
+        raise ValueError("Traço de pincel inválido ou longo demais.")
+    # Keep the arc error below a fraction of a pixel at normal zoom.
+    tol = min(pixel * .22, radius * .004)
+    half = int(np.clip(np.ceil(np.pi * np.sqrt(radius / (8 * tol))), 20, 64))
+    # Use the same polygon for every dab. Adjacent endpoints coincide exactly,
+    # even when the mouse reverses direction or crosses a previous segment.
+    angles = np.arange(2 * half) * np.pi / half
+    disk = radius * np.column_stack([np.cos(angles), np.sin(angles)])
+    p = p[np.r_[True, np.linalg.norm(np.diff(p, axis=0), axis=1) > tol * .01]]
+    if len(p) == 1:
+        return [p[0] + disk]
+    delta = np.diff(p, axis=0)
+    angle = np.arctan2(delta[:, 1], delta[:, 0])
+    start = np.rint((angle / np.pi - .5) * half).astype(int)
+    arc = start[:, None] + np.arange(half + 1)
+    paths = []
+    for i in range(0, len(arc), 512):
+        j = min(i + 512, len(arc))
+        caps = np.concatenate((p[i+1:j+1, None] + disk[arc[i:j] % (2*half)],
+                               p[i:j, None] - disk[arc[i:j] % (2*half)]), axis=1)
+        paths.extend(md.CrossSection(caps, md.FillRule.Positive).to_polygons())
+    section = md.CrossSection(paths, md.FillRule.Positive).simplify(tol * .45)
+    loops = [np.asarray(r) for r in section.to_polygons() if len(r) >= 3]
+    if not loops:
+        raise ValueError("Pincel sem área. Aumente o diâmetro.")
+    return loops
+
+
+def inside_paths(uv, paths):
+    result = np.zeros(len(uv), bool)
+    for path in paths:
+        result ^= polygon_test(uv, path)
+    return result

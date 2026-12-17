@@ -20,7 +20,7 @@ from painting import (
     Picker,
     Surface,
     polygon_test,
-    stroke_test,
+    stroke_test, brush_paths, inside_paths,
     join_band,
     cubic,
     local_refine,
@@ -246,6 +246,7 @@ class View(QWidget):
             self.recolor()
 
     def reset(self):
+        self.ink = None
         self.end_review()
         self.nodes = []
         self.drag = None
@@ -346,6 +347,11 @@ class View(QWidget):
     def outline(self, painter, points, color, fill=False, width=2):
         if not len(points):
             return
+        if len(points) == 1 and self.tool == 0:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(point(points[0]), width / 2, width / 2)
+            return
         q = QPainterPath()
         q.moveTo(point(points[0]))
         for p in points[1:]:
@@ -393,6 +399,19 @@ class View(QWidget):
                     for run in self.guide_lines:
                         self.outline(painter, run, QColor("#FFD66B"), False, 1.6)
                 direct.overlay(self, painter)
+            if self.cut >= 0 and self.paths and (self.cut != 0 or len(self.paths) == 2):
+                loops = self.paths
+                if self.cut == 0:
+                    loops = [join_band(*loops)]
+                area = QPainterPath()
+                area.setFillRule(Qt.OddEvenFill)
+                for loop in loops:
+                    line = self.screen(loop)
+                    area.moveTo(point(line[0]))
+                    for pt in line[1:]:
+                        area.lineTo(point(pt))
+                    area.closeSubpath()
+                painter.fillPath(area, QColor(52, 248, 194, 64))
             for i, ps in enumerate(self.paths):
                 self.outline(
                     painter, self.screen(ps), QColor("#68f8cc" if not i else "#ffa86c")
@@ -548,18 +567,32 @@ class View(QWidget):
                 else:
                     mask = lambda uv: polygon_test(uv, ps)
                 picker = self.picker
-                if self.adaptive and self.tool == 0 and len(self.m.f) < 2000000:
-                    refined = refine_stroke(
-                        self.m,
-                        self.plane,
-                        ps,
-                        radius,
-                        max(self.factor(), self.m.size / 6000),
-                    )
+                if self.tool == 0 and self.adaptive:
+                    self.ink = brush_paths(ps, radius, self.factor())
+                    mask = lambda uv: inside_paths(uv, self.ink)
+                    if native_masks.surface is not None:
+                        # A near-tangent intersection can round onto a float32
+                        # vertex. Retry with a subpixel change to the radius,
+                        # using exactly that contour for both mesh and vector.
+                        epsilon = min(self.factor() * .035, radius * .001)
+                        for delta in (0, epsilon, -epsilon):
+                            if delta:
+                                self.ink = brush_paths(ps, radius + delta, self.factor())
+                            try:
+                                refined = conform(self.m, self.plane, self.ink)
+                                break
+                            except ValueError:
+                                if delta < 0:
+                                    raise
+                    else:
+                        refined = refine_stroke(
+                            self.m, self.plane, ps, radius,
+                            max(self.factor(), self.m.size / 6000),
+                        )
                     if refined is not self.m:
                         self.prepared = refined
                         picker = Picker(refined)
-                elif self.adaptive and len(self.m.f) < 2000000:
+                elif self.adaptive and (native_masks.surface is not None or len(self.m.f) < 2000000):
                     paths = [ps, first] if self.multi == 2 else [ps]
                     if native_masks.surface is not None:
                         refined = conform(self.m, self.plane, paths)
