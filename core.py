@@ -207,6 +207,7 @@ class Model:
         if len(self.base) != len(self.f):
             raise ValueError("Número inválido de cores por face")
         self.layers = [Layer("Camada 1", 0 if np.all(self.base == 1) else 1)]
+        self.parts = []
         self.groups = {}
         self.folders = []
         self.native = False
@@ -303,6 +304,9 @@ class Model:
 
     def save(self, path):
         arrays = dict(p=self.p, f=self.f, base=self.base)
+        if self.parts:
+            from plates import save_parts
+            save_parts(arrays, self.parts, self.colors)
         options = [[l.folder, l.filled, l.origin] for l in self.layers]
         _folder_options(self.folders, options, len(self.layers), self.native)
         arrays["native"] = json.dumps(self.native)
@@ -431,6 +435,9 @@ class Model:
                     ):
                         raise ValueError("Grupo inválido.")
                     m.groups[name] = ids.astype("i")
+            if "cut_parts" in z:
+                from plates import load_parts
+                m.parts = load_parts(z, colors)
             m.slots()
             return m
 

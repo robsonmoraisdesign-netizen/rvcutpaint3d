@@ -77,8 +77,11 @@ class View(QWidget):
         self.cam.ParallelProjectionOn()
         self.tool = 0
         self.cut = -1
+        self.cut_depth = 0
         self.nodes = []
         self.cut_front = None
+        self.cut_basis = None
+        self.cut_slot = None
         self.paths = []
         self.drag = None
         self.brush_mm = 4.0
@@ -209,8 +212,6 @@ class View(QWidget):
         self.update()
 
     def camera(self, y, p):
-        if self.cut >= 0 and (self.paths or self.nodes):
-            return self.notice.emit("Conclua o corte antes de mudar a vista.")
         self.yaw, self.pitch = y, p
         self.pan[:] = 0
         self.mag = 1
@@ -236,6 +237,8 @@ class View(QWidget):
 
     def clear(self):
         self.cut_front = None
+        self.cut_basis = None
+        self.cut_slot = None
         self.paths = []
         self.pending = []
         self.reset()
@@ -250,8 +253,8 @@ class View(QWidget):
         self.end_review()
         self.nodes = []
         self.drag = None
-        if not self.pending:
-            self.plane = None
+        if not self.pending and not self.paths:
+            self.plane = self.cut_basis = None
         self.changed.emit()
         self.update()
 
@@ -274,8 +277,8 @@ class View(QWidget):
             self.pending = []
         elif self.paths:
             self.paths.pop()
-        if not self.pending and not self.nodes:
-            self.plane = None
+        if not self.pending and not self.nodes and not self.paths:
+            self.plane = self.cut_basis = None
         self.changed.emit()
         self.update()
 
@@ -303,6 +306,9 @@ class View(QWidget):
             return [hit[1], np.zeros(3), hit[0]]
         if self.plane is None:
             self.plane = self.basis()
+            if self.cut >= 0:
+                self.cut_basis = self.plane
+                self.cut_front = float(((self.m.p - self.m.center) @ self.plane[:, 2]).max())
         n = self.plane[:, 2]
         direction = self.basis()[:, 2]
         dot = n @ direction
@@ -406,7 +412,7 @@ class View(QWidget):
                 area = QPainterPath()
                 area.setFillRule(Qt.OddEvenFill)
                 for loop in loops:
-                    line = self.screen(loop)
+                    line = self.project(self.to_world(loop))
                     area.moveTo(point(line[0]))
                     for pt in line[1:]:
                         area.lineTo(point(pt))
@@ -414,8 +420,17 @@ class View(QWidget):
                 painter.fillPath(area, QColor(52, 248, 194, 64))
             for i, ps in enumerate(self.paths):
                 self.outline(
-                    painter, self.screen(ps), QColor("#68f8cc" if not i else "#ffa86c")
+                    painter, self.project(self.to_world(ps)), QColor("#68f8cc" if not i else "#ffa86c")
                 )
+                if self.cut_basis is not None and self.cut_depth and self.cut_front is not None:
+                    normal = self.cut_basis[:, 2]
+                    base = self.to_world(ps)
+                    top = self.project(base + normal * self.cut_front)
+                    bottom = self.project(base + normal * (self.cut_front - self.cut_depth))
+                    self.outline(painter, top, QColor("#68f8cc"), width=1)
+                    self.outline(painter, bottom, QColor("#ffb364"), width=1)
+                    for j in range(0, len(ps), max(1, len(ps)//8)):
+                        painter.drawLine(point(top[j]), point(bottom[j]))
             if len(self.pending):
                 line = (
                     self.m.p[self.pending]
@@ -647,11 +662,16 @@ class View(QWidget):
             self.prepared = None
             self.notice.emit(str(error))
 
+    def keyPressEvent(self, event):
+        if self.nodes and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.finish(bool(event.modifiers() & Qt.AltModifier))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, e):
         pos = xy(e.position())
         if e.button() != left:
-            if e.button() == right and self.cut >= 0 and (self.nodes or self.paths):
-                return self.notice.emit("A vista fica fixa durante o corte.")
             self.drag = ("rotate" if e.button() == right else "pan", pos)
             return
         if self.review is not None:

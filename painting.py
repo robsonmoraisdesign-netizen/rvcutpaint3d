@@ -539,6 +539,7 @@ def _inherit(m, p, f, keep, children):
     survivors = np.flatnonzero(keep).astype("i")
     parent = np.concatenate((survivors, children))
     out = Model(p, f, m.base[parent], m.colors)
+    out.parts = m.parts
     out.warning = m.warning
     out.native = m.native
     out.folders = m.folders.copy()

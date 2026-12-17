@@ -1,6 +1,16 @@
-# RV PaintCut 3D 0.9
+# RV PaintCut 3D 0.10
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
+
+## Cortes e mesas por filamento na 0.10
+
+1. Em **Corte**, posicione a peça e clique em **Separar cores visíveis** para dividir automaticamente. Para definir uma profundidade em milímetros, use **Região por cor** e clique na peça, ou desenhe os limites com uma das ferramentas manuais.
+2. Gire com o botão direito, desloque com o botão central e use a roda para aproximar. O plano acompanha o primeiro clique do desenho, inclusive ao traçar o segundo limite. Use **Limpar** para redefinir a direção. Em **Região por cor**, um novo clique substitui a seleção pela nova vista.
+3. Confira a **Vista explodida** na prévia e indique o filamento de cada peça. **Aplicar ao projeto** guarda o último conjunto e substitui o anterior. Ctrl+Z desfaz a troca. O modelo de pintura permanece acessível. Novas pinturas não recalculam os cortes já aplicados.
+4. Alterne entre **Montagem**, **Todas as mesas** e cada mesa. **Editar cores das peças** reorganiza os grupos após aplicar. Ctrl+S salva as peças alinhadas e os filamentos no RVP. Depois de reabrir, entre em Corte e escolha uma vista na lista inferior.
+5. **Exportar mesas (.zip)** grava um 3MF por filamento e os STL alinhados na pasta Montagem. As grades têm tamanho variável. As peças são distribuídas em linha sobre Z zero, sem rotação automática nem verificação do tamanho da impressora. Confira a disposição no fatiador.
+
+Na separação automática, sólidos independentes de uma só cor mantêm sua forma. Para um corpo pintado, a cor da superfície não define o interior. A projeção atravessa a peça pela vista escolhida e a maior região visível recebe o volume restante. Cores só no verso podem ficar de fora. Confira o resultado antes de aplicar. Limites de 2 milhões de faces, 512 corpos e 250 mil faces visíveis por corpo com várias cores. Cada filamento pode reunir vários corpos na mesma mesa.
 
 ## Pincel e corte na 0.9
 
@@ -12,9 +22,9 @@ Editor desktop experimental de máscaras e cortes para impressão 3D. A interfac
 ## Superfície e prévia
 
 - **Plano** com **Refinar bordas** ligado usa o núcleo Rust 0.8 para inserir a polilinha do desenho na superfície. As arestas atingidas recebem pontos compartilhados. Os triângulos recortados herdam grupos e cores antes de receber o novo preenchimento. O arquivo original permanece intacto. A triangulação de trabalho muda e é salva no RVP e no 3MF. Ctrl+Z desfaz a edição.
-- Em **Corte**, o modo inicial aceita formas fechadas, caneta, Bézier e laço. **Região por cor** projeta o conjunto conectado da cor clicada voltado para a câmera. Gire antes de clicar. A projeção pode incluir partes ocultas da mesma região e atingir outros volumes alinhados. Use **Limpar** para mudar a vista. Até 250 mil faces frontais por região.
+- Em **Corte**, o modo inicial aceita formas fechadas, caneta, Bézier e laço. **Região por cor** projeta o conjunto conectado da cor clicada voltado para a câmera. Escolha a direção antes de clicar e gire para conferir. A projeção pode incluir partes ocultas da mesma região e atingir outros volumes alinhados. Use **Limpar** para redefinir o plano. Até 250 mil faces frontais por região.
 - **Profundidade** igual a zero atravessa o modelo. Um valor em milímetros define o fundo plano a partir do ponto mais frontal da região por cor ou do modelo para cortes desenhados. A extração é pela direção da câmera e pode atravessar paredes finas.
-- **Pré-visualizar corte** mostra os sólidos reais. Gire com o botão direito, escolha uma peça pelo nome e volume, alterne a transparência ou pressione Esc para ajustar o desenho. **Exportar peças (.zip)** salva STL alinhados. Os contornos provisórios e os sólidos de prévia ficam fora do RVP.
+- **Pré-visualizar corte** mostra os sólidos reais. Gire com o botão direito, escolha uma peça pelo nome e volume, alterne a transparência ou pressione Esc para ajustar o desenho. **Exportar peças (.zip)** salva STL alinhados. O RVP guarda apenas os cortes aplicados.
 
 ## Primeira pintura
 
@@ -96,13 +106,13 @@ Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda p
 
 Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.9
+## Limites da versão 0.10
 
 - Os nós são coordenadas 3D. A forma pintada é uma aproximação por faces. Ao mover um nó, a área varrida é projetada na superfície visível, com refinamento localizado. Para uma dobra ou um trecho oculto, gire a peça e faça outra edição. Em superfícies muito próximas, confira o lado atingido.
 - A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. As duas cores importadas recebem a mesma curva. Em desenhos separados, encaixe os dois extremos do trecho nos mesmos nós para compartilhar a borda. Sobrepor áreas sem coincidir os nós mantém os desenhos independentes. Projetos 0.5 com contornos já divergentes podem exigir nova importação do 3MF original. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. Em pinceladas que saem da silhueta, inversões e pintura através da peça, o editor pode reconstruir a curva pela borda da máscara. Os nós podem diferir dos pontos de entrada.
 - Há limite de 500 mil nós por projeto e 15 filamentos. Use modelos de confiança. O carregamento e a edição de malhas densas podem demorar. A interface de edição está disponível no desktop.
 - O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. O recorte vetorial em Rust usa triangulação de Delaunay com restrições (Spade), até 150 mil segmentos e 220 mil triângulos de substituição por operação. Sem a biblioteca Rust 0.8, a subdivisão aproximada só está disponível abaixo de 2 milhões de faces. Edições sucessivas podem acumular triângulos. Se a precisão da malha não comportar a divisão, mova levemente o traço. O pincel aceita até 30 mil amostras. Se houver colisão numérica, pode ajustar o raio em até 0,035 pixel, limitado a 0,1%. Sem Rust, o pincel usa até 12 passagens e 160 mil faces novas. Nas canetas, o Snap segue as arestas. Desfazer reverte a pintura e esse refinamento juntos.
-- Nas ferramentas Caneta e Bézier, o Snap na face usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada e permite encaixar em nós existentes. O preenchimento por região usa a face clicada.
+- Nas ferramentas Caneta e Bézier, o Snap na face usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte permite girar a câmera e encaixar em nós existentes. O preenchimento por região usa a face clicada.
 - A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.
 - O leitor e o gravador 3MF desta versão aceitam até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.
 - Abertura, exportação e operações geométricas podem bloquear a janela durante o cálculo. Trabalhe com cópias e salve antes de operações grandes. OBJ importa geometria, sem MTL.

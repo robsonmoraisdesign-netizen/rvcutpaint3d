@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 from core import Model, Layer, Mark, split, region_paths
-from cut_preview import CutPreview
+from cut_preview import CutPreview, PreviewView
+import plates
+from color_split import separate_colors
 from formats import read, write3mf, write_parts
 from viewport import View
 from colorpanel import ColorPanel
@@ -141,7 +143,7 @@ class CutDepth(QDoubleSpinBox):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.9")
+        self.setWindowTitle("RV PaintCut 3D   •   0.10")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -172,13 +174,14 @@ class Window(QMainWindow):
         self.rb = button(top, "Refazer", lambda: self.restore(self.redo, self.undo))
         button(top, "Abrir", self.open)
         button(top, "Salvar projeto", self.save)
-        button(top, "Exportar 3MF", self.export, "primary")
+        self.export_btn = button(top, "Exportar 3MF", self.export, "primary")
         main = row(outer)
         left = QWidget()
         sidebar = QScrollArea()
         sidebar.setFixedWidth(58)
         sidebar.setWidgetResizable(True)
         sidebar.setWidget(left)
+        self.sidebar = sidebar
         main.addWidget(sidebar)
         l = QVBoxLayout(left)
         l.setContentsMargins(0, 2, 9, 2)
@@ -241,8 +244,8 @@ class Window(QMainWindow):
             ("Lado", math.pi / 2, 0),
             ("3D", 0.62, 0.48),
         ]:
-            button(views, t, lambda y=y, p=p: self.v.camera(y, p))
-        button(views, "Enquadrar", lambda: self.v.camera(self.v.yaw, self.v.pitch))
+            button(views, t, lambda y=y, p=p: self.scene().camera(y, p))
+        button(views, "Enquadrar", lambda: self.scene().camera(self.scene().yaw, self.scene().pitch))
         views.addStretch()
         self.shape = combo(controls, [])
         self.shape.setAccessibleName("Forma do desenho")
@@ -302,6 +305,21 @@ class Window(QMainWindow):
         self.step = label(middle, "", "step")
         self.step.setAlignment(Qt.AlignCenter)
         middle.addWidget(self.v, 1)
+        self.result = PreviewView()
+        self.result.tool = 8
+        self.result.setAcceptDrops(False)
+        self.result.hide()
+        middle.addWidget(self.result, 1)
+        self.platebar = QWidget()
+        bar = QHBoxLayout(self.platebar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.gallery = combo(bar, [])
+        self.gallery.setAccessibleName("Montagem e mesas por filamento")
+        self.gallery.currentIndexChanged.connect(self.display_plate)
+        self.plate_export = button(bar, "Exportar mesas (.zip)", self.save_plates)
+        self.plate_export.setIcon(tool_icon("plates"))
+        self.platebar.hide()
+        middle.addWidget(self.platebar)
         actions = row(middle)
         self.hint = label(actions, "", "hint")
         actions.setStretch(0, 1)
@@ -399,6 +417,9 @@ class Window(QMainWindow):
         c = QVBoxLayout(self.cutpanel)
         c.setContentsMargins(0, 0, 0, 0)
         c.setSpacing(5)
+        self.auto_cut = button(c, "Separar cores visíveis", self.auto_split, "primary")
+        self.auto_cut.setIcon(tool_icon("separate"))
+        self.auto_cut.setToolTip("Projeta as cores da vista através da peça. Confira o verso na prévia.")
         label(c, "1   ESCOLHA O CORTE")
         # Keep one shared mode index for the toolbar, keyboard and test drivers.
         self.kind = QComboBox(self.cutpanel)
@@ -458,12 +479,25 @@ class Window(QMainWindow):
         )
         label(c, "3   PROFUNDIDADE")
         c.addWidget(self.depth)
+        self.depth.valueChanged.connect(self.depth_changed)
         self.run = button(c, "Pré-visualizar corte", self.slice, "primary")
         label(
             c,
             "Zero atravessa a peça. Na prévia, confira os sólidos e exporte os STL em ZIP.",
             "hint",
         )
+        self.results_panel = QWidget()
+        r.addWidget(self.results_panel)
+        self.results_panel.hide()
+        summary = QVBoxLayout(self.results_panel)
+        summary.setContentsMargins(0, 0, 0, 0)
+        self.plate_title = label(summary, "MESAS DO PROJETO")
+        self.plate_buttons = QVBoxLayout()
+        summary.addLayout(self.plate_buttons)
+        button(summary, "Editar cores das peças", self.edit_parts)
+        button(summary, "Voltar ao modelo original", lambda: self.gallery.setCurrentIndex(0))
+        label(summary, "As grades mostram a distribuição por filamento. Confira a área útil da impressora no fatiador.", "hint")
+        summary.addStretch()
         r.setStretch(1, 1)
         self.status = label(outer, "", "hint")
         self.v.notice.connect(self.note)
@@ -512,6 +546,7 @@ class Window(QMainWindow):
                     m.layers.append(layer)
             m.native = True
         self.m = m
+        self.depth.setValue(0)
         self.i = len(m.layers) - 1
         self.active = self.layer.slot
         if len(m.layers) == 1 and self.layer.origin and len(m.colors) > 1:
@@ -676,7 +711,7 @@ class Window(QMainWindow):
                 + ("Prévia disponível" if v.paths else "Clique em uma região")
             )
             self.hint.setText(
-                "Selecione uma cor diretamente no modelo. Limpar libera a rotação."
+                "Clique em uma cor. Gire com o botão direito para conferir a profundidade."
             )
         self.blank.setVisible(v.cut < 0 and v.tool != 8)
         self.point_back.setVisible(v.tool in (1, 2) or bool(v.pending))
@@ -748,8 +783,9 @@ class Window(QMainWindow):
                 with QSignalBlocker(self.kind):
                     self.kind.setCurrentIndex(self.v.cut)
             return
+        self.gallery.setCurrentIndex(0)
         self.note(
-            "A vista fica fixa após iniciar o corte."
+            "Direito gira · Roda aproxima · Botão central desloca · Limpar redefine o plano."
             if cut
             else "Direito gira   •   Roda aproxima   •   Botão central desloca"
         )
@@ -758,6 +794,7 @@ class Window(QMainWindow):
         self.paintpanel.setVisible(not cut)
         self.cutpanel.setVisible(cut)
         self.v.cut = self.kind.currentIndex() if cut else -1
+        self.depth.setValue(0)
         for index, option in self.cut_modes.items():
             option.setChecked(index == self.v.cut)
         self.cut_heading.setText(
@@ -769,7 +806,7 @@ class Window(QMainWindow):
                 "Trace duas linhas de fora a fora. Comece e termine fora da peça.",
                 "Faça um contorno fechado. Para um anel, desenhe outro dentro dele.",
                 "Cubra cada extremidade com uma forma fechada. A parte que sobrar será o meio.",
-                "Gire antes de clicar. A seleção inclui a região conectada da mesma cor. Limpar libera a rotação.",
+                "Clique em uma região da mesma cor. Gire para conferir. Limpar redefine a projeção.",
             ][self.kind.currentIndex()]
         )
         for j, b in enumerate(self.tools):
@@ -785,9 +822,14 @@ class Window(QMainWindow):
             )
         self.choose(1 if cut and self.v.cut != 3 else 8, force=True)
         self.cutstatus()
+        self.update_gallery()
 
     def cutstatus(self):
+        if not self.result.isHidden():
+            return
         self.settings()
+        self.auto_cut.setEnabled(not self.drawing())
+        self.gallery.setEnabled(not self.drawing())
         n = len(self.v.paths)
         mode = self.v.cut
         ready = mode >= 0 and not self.v.nodes and n >= (1 if mode in (1, 3) else 2)
@@ -823,7 +865,7 @@ class Window(QMainWindow):
     def slice(self):
         if not self.run.isEnabled():
             return
-        frame = np.column_stack((self.v.basis(), self.m.center))
+        frame = np.column_stack((self.v.cut_basis, self.m.center))
         try:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
@@ -837,8 +879,40 @@ class Window(QMainWindow):
                 )
             finally:
                 QApplication.restoreOverrideCursor()
+            counts = np.bincount(self.m.slots(), minlength=len(self.m.colors))
+            order = list(map(int, np.argsort(-counts)))
+            first = self.v.cut_slot if self.v.cut_slot is not None else self.active
+            order.remove(first)
+            order.insert(0, first)
+            self.preview_parts(parts, {name: order[i % len(order)] for i, name in enumerate(parts)})
+        except (ValueError, RuntimeError, OSError) as error:
+            self.note(str(error))
+            self.npaths.setText(str(error))
+
+    def depth_changed(self, value):
+        self.v.cut_depth = value
+        self.v.update()
+
+    def auto_split(self):
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                parts, slots = separate_colors(self.m, self.v.basis())
+            finally:
+                QApplication.restoreOverrideCursor()
+            self.preview_parts(parts, slots)
+        except (ValueError, RuntimeError, OSError) as error:
+            self.note(str(error))
+            self.npaths.setText(str(error))
+
+    def preview_parts(self, parts, slots):
+        self.preview_slots = slots
+        try:
             preview = CutPreview(self, parts)
             if not preview.exec():
+                return
+            if not preview.export_only:
+                self.apply_parts(parts, preview.slots)
                 return
             path = QFileDialog.getSaveFileName(
                 self, "Salvar peças", "RV-Corte.zip", "ZIP (*.zip)"
@@ -849,6 +923,95 @@ class Window(QMainWindow):
         except (ValueError, RuntimeError, OSError) as error:
             self.note(str(error))
             self.npaths.setText(str(error))
+
+    def scene(self):
+        return self.v if self.result.isHidden() else self.result
+
+    def apply_parts(self, parts, slots):
+        result = plates.pieces(parts, slots)
+        self.checkpoint()
+        self.m.parts = result
+        self.v.clear()
+        self.refresh()
+        self.gallery.setCurrentIndex(2)
+        self.result.setFocus()
+        self.note(f"{len(result)} peças em {len(plates.groups(self.m))} mesas · Ctrl+S salva no projeto.")
+
+    def update_gallery(self):
+        with QSignalBlocker(self.gallery):
+            self.gallery.clear()
+            self.gallery.addItem("Modelo original · cortar", "source")
+            if self.m.parts:
+                self.gallery.addItem(tool_icon("assembly"), "Montagem", "assembly")
+                self.gallery.addItem(tool_icon("plates"), "Todas as mesas", "all")
+                for i, (slot, group) in enumerate(plates.groups(self.m).items(), 1):
+                    text = f"Mesa {i} · F{slot+1:02}  {self.m.colors[slot]} · {len(group)} {"peça" if len(group)==1 else "peças"}"
+                    self.gallery.addItem(text, slot)
+        while self.plate_buttons.count():
+            old = self.plate_buttons.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        self.plate_buttons_list = []
+        self.plate_title.setText(f"{len(self.m.parts)} PEÇAS   /   {len(plates.groups(self.m))} MESAS")
+        for i in range(1, self.gallery.count()):
+            title = self.gallery.itemText(i)
+            key = self.gallery.itemData(i)
+            entries = plates.groups(self.m).get(key, [])
+            if entries:
+                title += "\n" + ", ".join(p.name.replace("_", " ") for p in entries)[:32]
+            b = button(self.plate_buttons, title, lambda i=i: self.gallery.setCurrentIndex(i))
+            b.setCheckable(True)
+            b.setStyleSheet("QPushButton {text-align:left; padding:7px;}")
+            b.setIcon(tool_icon("assembly" if i == 1 else "plates",
+                                self.m.colors[key] if entries else "#D7C2FF"))
+            self.plate_buttons_list.append(b)
+        self.platebar.setVisible(bool(self.m.parts) and self.v.cut >= 0)
+        self.display_plate()
+
+    def display_plate(self, *_):
+        key = self.gallery.currentData()
+        show = key not in (None, "source") and self.v.cut >= 0
+        if not show and not self.result.isHidden():
+            plates.grid(self.result, [])
+            self.result.m = self.result.picker = self.result.poly = self.result.img = None
+            self.result.mapper.RemoveAllInputs()
+        self.v.setVisible(not show)
+        self.result.setVisible(show)
+        self.cutpanel.setVisible(not show and self.v.cut >= 0)
+        self.cutpanel.setEnabled(not show)
+        self.results_panel.setVisible(show)
+        self.export_btn.setText("Exportar mesas" if show else "Exportar 3MF")
+        self.sidebar.setVisible(not show)
+        for i, b in enumerate(self.plate_buttons_list, 1):
+            b.setChecked(i == self.gallery.currentIndex())
+        if not show:
+            self.settings()
+            return
+        model, beds = plates.layout(self.m, key)
+        plates.grid(self.result, beds)
+        self.result.load(model, redraw=False)
+        self.result.yaw, self.result.pitch = (.08, .86) if beds else (.62, .48)
+        if beds:
+            self.result.mag = min(1.32, self.result.width() / max(1, self.result.height()))
+        self.result.recolor()
+        self.step.setText(self.gallery.currentText())
+        self.step.show()
+        self.hint.setText("Direito gira · Roda aproxima · Botão central desloca")
+        for b in (self.apply_btn, self.escape, self.point_back):
+            b.hide()
+
+    def edit_parts(self):
+        self.preview_parts({p.name: p.solid() for p in self.m.parts},
+                           {p.name: p.slot for p in self.m.parts})
+
+    def save_plates(self):
+        path = QFileDialog.getSaveFileName(self, "Salvar mesas", "Mesas.zip", "ZIP (*.zip)")[0]
+        if path:
+            try:
+                plates.export_plates(self.m, path)
+                self.note("Mesas em 3MF e peças alinhadas em STL exportadas.")
+            except (ValueError, RuntimeError, OSError) as error:
+                self.note(str(error))
 
     def snapshot(self):
         return (
@@ -871,6 +1034,7 @@ class Window(QMainWindow):
             self.m.groups.copy(),
             self.m.folders.copy(),
             self.active,
+            self.m.parts,
             self.m,
         )
 
@@ -882,6 +1046,10 @@ class Window(QMainWindow):
         seen = set()
         for i, state in enumerate(reversed(self.undo)):
             m = state[-1]
+            for part in state[-2]:
+                if id(part) not in seen:
+                    total += part.p.nbytes + part.f.nbytes
+                    seen.add(id(part))
             if id(m) not in seen:
                 total += m.p.nbytes + m.f.nbytes + m.base.nbytes
                 seen.add(id(m))
@@ -898,7 +1066,8 @@ class Window(QMainWindow):
             self.v.end_review()
             dst.append(self.snapshot())
             prev = self.m
-            layers, colors, self.i, groups, folders, self.active, self.m = src.pop()
+            layers, colors, self.i, groups, folders, self.active, parts, self.m = src.pop()
+            self.m.parts = parts
             self.m.folders = folders
             self.m.layers, self.m.colors, self.m.groups = layers, colors, groups
             if self.m is not prev:
@@ -932,6 +1101,7 @@ class Window(QMainWindow):
         direct.set_curves(v, self.layer.vector, v.tool == 8 and self.layer.visible)
 
     def refresh(self):
+        self.update_gallery()
         self.tree.set_data(self.m.layers, self.m.folders, self.m.colors, self.i)
         self.detail()
         self.v.recolor()
@@ -940,7 +1110,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.9"
+            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.10"
         )
 
     def detail(self):
@@ -1019,6 +1189,8 @@ class Window(QMainWindow):
                 self.npaths.setText(str(error) + (" Seleção anterior mantida." if self.v.paths else ""))
                 return self.note(str(error))
             self.v.paths, self.v.cut_front = paths, front
+            self.v.cut_basis = self.v.plane = self.v.basis()
+            self.v.cut_slot = int(self.m.slots()[face])
             if self.depth.value() == 0 and np.ptp(self.m.slots()) == 0:
                 # A full projection of a single-colour piece leaves no remainder.
                 span = np.ptp((self.m.p - self.m.center) @ self.v.basis()[:, 2])
@@ -1303,9 +1475,11 @@ class Window(QMainWindow):
         if path:
             self.m.save(path)
             self.dirty = False
-            self.note("Projeto salvo com as camadas de pintura.")
+            self.note("Projeto salvo com as camadas e os cortes aplicados.")
 
     def export(self):
+        if not self.result.isHidden():
+            return self.save_plates()
         path = QFileDialog.getSaveFileName(
             self, "Exportar pintura", "Pintura.3mf", "3MF (*.3mf)"
         )[0]
@@ -1319,6 +1493,7 @@ class Window(QMainWindow):
         ):
             event.ignore()
         else:
+            self.result.w.Finalize()
             self.v.w.Finalize()
             event.accept()
 

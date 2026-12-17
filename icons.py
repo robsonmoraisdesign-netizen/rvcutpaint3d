@@ -129,6 +129,15 @@ _ART = {
     + _line("M9 6H15V18H9Z"),
     "cut_color": _line("M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15")
     + _solid("M12 4C10 8 6.5 11 6.5 14A5.5 5.5 0 0 0 17.5 14C17.5 11 14 8 12 4Z"),
+    "plates": _line("M5 9L2 16H22L19 9M2 16V20H22V16")
+    + _solid("M7 13V4H11V13ZM13 13V7H17V13Z"),
+    "separate": _line(
+        "M2 12L6 10L10 12V19L6 21L2 19ZM14 12L18 10L22 12V19L18 21L14 19Z"
+        "M9 5H2L5 2M2 5L5 8M15 5H22L19 2M22 5L19 8"
+    ) + _solid("M2 12L6 14V21L2 19ZM14 12L18 14V21L14 19Z"),
+    "assembly": _line("M3 7L12 2L21 7V17L12 22L3 17ZM3 7L12 12L21 7M12 12V22"
+                      "M7.5 4.5L16.5 9.5V19.5")
+    + _solid("M3 7L7.5 4.5L16.5 9.5L12 12Z"),
     "front": _cube("front"),
     "top": _cube("top"),
     "side": _cube("side"),

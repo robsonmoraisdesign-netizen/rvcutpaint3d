@@ -79,11 +79,19 @@ _PAGES = (
     ),
     (
         "Co&rte",
-        "Como separar uma peça em arquivos STL",
+        "Separe a peça e organize as mesas por cor",
         (
             (
-                "1. Escolha a vista e o tipo de corte",
-                "Use um sólido fechado. Gire até ver de frente a área desejada. O corte segue a direção da vista. Escolha uma das quatro operações abaixo.",
+                "1. Oriente o modelo e escolha o corte",
+                "Use um sólido fechado. Deixe a área desejada de frente para você. O primeiro clique no modelo ou no desenho fixa o plano de corte.",
+            ),
+            (
+                "Navegue durante o corte",
+                "Arraste com o botão direito para girar. Arraste com o botão central para deslocar a vista. Use a roda para ajustar o zoom. O plano mantém a orientação inicial, inclusive no segundo traçado. Para mudar a direção do corte, use Limpar e comece em outra vista.",
+            ),
+            (
+                "Separar cores visíveis",
+                "Para separar várias cores de uma vez, gire até ver as regiões desejadas e clique em Separar cores visíveis. O programa projeta as cores da vista sobre o volume. Confira o verso e as paredes finas na prévia.",
             ),
             (
                 "Região por cor",
@@ -110,11 +118,23 @@ _PAGES = (
                 "Deixe zero para atravessar a peça. Um valor em milímetros cria um fundo plano, medido a partir da frente do modelo ou, em Região por cor, da frente da região. Confira se há material suficiente para o recorte.",
             ),
             (
-                "4. Confira antes de exportar",
-                "Clique em Pré-visualizar corte. Gire com o botão direito. Escolha uma peça na lista de volumes e desmarque Outras peças transparentes para vê-la isolada. Esc retorna ao desenho com os limites preservados. Exportar peças (.zip) salva todos os STL alinhados, sem cores.",
+                "4. Confira as peças e escolha as cores",
+                "Clique em Pré-visualizar corte. Ajuste Vista explodida para afastar as peças na tela. Volte a 0% para conferir a montagem. Escolha a cor de cada peça na lista ao lado do nome. Esc retorna ao desenho com os limites preservados.",
+            ),
+            (
+                "5. Aplique o corte ao projeto",
+                "Clique em Aplicar ao projeto. As peças do mesmo filamento vão para a mesma mesa. Na aba Corte, selecione uma mesa para examinar as peças daquela cor ou volte à montagem para conferir o conjunto.",
+            ),
+            (
+                "Salve as mesas no projeto",
+                "O arquivo .rvp guarda o último corte aplicado. Aplicar um novo corte substitui o conjunto anterior. Use Ctrl + Z para desfazer a troca e Ctrl + S para salvar o resultado desejado.",
+            ),
+            (
+                "Exportação imediata",
+                "Para gerar os arquivos sem adicionar mesas ao projeto, escolha Exportar STL (.zip) na prévia. Os arquivos STL guardam a geometria de cada peça, sem cor.",
             ),
         ),
-        "Se a prévia estiver desativada, confira se falta concluir um traçado ou definir o segundo limite. Use Limpar para recomeçar em outra vista. O projeto .rvp guarda a pintura e os vetores. Os limites de corte são temporários.",
+        "Se a prévia estiver desativada, confira se falta concluir um traçado ou definir o segundo limite.",
     ),
     (
         "&Navegação",
@@ -122,7 +142,7 @@ _PAGES = (
         (
             (
                 "Botão direito · Roda · Botão central",
-                "Arraste com o direito para girar. Role para aproximar ou afastar. Arraste com o botão central para deslocar a vista.",
+                "Arraste com o direito para girar. Role para aproximar ou afastar. Arraste com o botão central para deslocar a vista. Esses controles também funcionam durante o corte e na prévia.",
             ),
             (
                 "Enter · Backspace · Esc",
@@ -145,7 +165,7 @@ _PAGES = (
                 "Abra um modelo ou projeto e salve o trabalho em .rvp. Para enviar a pintura visível ao fatiador, exporte em 3MF.",
             ),
         ),
-        "Salve o RVP para continuar editando as curvas. O 3MF leva a pintura por faces.",
+        "Salve o RVP para manter as curvas e as mesas aplicadas ao projeto. O 3MF leva a pintura por faces.",
     ),
 )
 

@@ -132,3 +132,9 @@ No Linux com Qt offscreen, execute também `python -m unittest test_qa09 test_st
 - Alta prioridade. Após arrastar um nó de pincel no cubo, 291 de 6.683 centros válidos divergiam da curva. Guardar o traçado e classificar pela silhueta eliminou as diferenças nesse ensaio. O revisor independente confirmou o teste. Depois de uma falha na sétima passagem paralela, o implementador repetiu os dez traços com o ajuste subpixel. A cota do revisor impediu a última repetição independente.
 - O teste do vaso usa um pincel de 4 mm, verifica o contato no centro do traço e ausência de tinta no verso. O teste de exportação verifica quantidade de peças e tamanho de cada STL nos quatro modos. O teste Qt confirma a soma dos volumes no cubo e o retorno à pintura.
 - Usar modelos de confiança. Não foi concluída a auditoria do consumo agregado de memória de arquivos compactados com componentes repetidos. Windows e a abertura no fatiador ainda precisam de validação.
+
+## 0.10 · navegação e mesas
+
+- Alta prioridade. A 0.9 bloqueava giro e troca de câmera após o primeiro ponto. O teste independente agora gira entre os nós, desloca e aproxima a vista, traça a segunda linha e verifica a partição do volume em aproximadamente 300 e 700 mm³. No corte por cor a profundidade de 2 mm produz 200 e 800 mm³ mesmo após giro.
+- O revisor repetiu a aplicação, desfazer, refazer, salvar, abrir o RVP e pintar novamente. Conferiu os 3MF de duas mesas no leitor local e a presença dos STL. No vaso frontal foram gerados quatro grupos em quatro mesas. A prévia foi testada com até 15 peças.
+- Linux com Qt offscreen, Python 3.12 e a biblioteca Rust da 0.8. Execute `python -m unittest discover`, `python -m unittest qa_regression`, `python gui_test.py` e `python gui_cut_test.py`. Windows e fatiadores externos pendentes. Use arquivos de confiança e confira a área útil da impressora.
