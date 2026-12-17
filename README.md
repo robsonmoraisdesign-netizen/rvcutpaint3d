@@ -1,6 +1,13 @@
-# RV PaintCut 3D 0.7
+# RV PaintCut 3D 0.8
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
+
+## Novidades da 0.8
+
+- **Plano** com **Refinar bordas** ligado usa o núcleo Rust 0.8 para inserir a polilinha do desenho na superfície. As arestas atingidas recebem pontos compartilhados. Os triângulos recortados herdam grupos e cores antes de receber o novo preenchimento. O arquivo original permanece intacto. A triangulação de trabalho muda e é salva no RVP e no 3MF. Ctrl+Z desfaz a edição.
+- Em **Corte**, o modo inicial aceita formas fechadas, caneta, Bézier e laço. **Região por cor** projeta o conjunto conectado da cor clicada voltado para a câmera. Gire antes de clicar. A projeção pode incluir partes ocultas da mesma região e atingir outros volumes alinhados. Use **Limpar** para mudar a vista. Até 250 mil faces frontais por região.
+- **Profundidade** igual a zero atravessa o modelo. Um valor em milímetros define o fundo plano a partir do ponto mais frontal da região por cor ou do modelo para cortes desenhados. A extração é pela direção da câmera e pode atravessar paredes finas.
+- **Pré-visualizar corte** mostra os sólidos reais. Gire com o botão direito, escolha uma peça pelo nome e volume, alterne a transparência ou pressione Esc para ajustar o desenho. **Exportar peças (.zip)** salva STL alinhados. Os contornos provisórios e os sólidos de prévia ficam fora do RVP.
 
 ## Primeira pintura
 
@@ -40,7 +47,7 @@ Use **Selecionar**, a seta no topo da barra esquerda, para editar o modelo. Cada
 
 Na versão portátil extraia a pasta inteira e execute Iniciar.cmd. Confira **Máscaras em Rust** no rodapé. O editor carrega a biblioteca local, verifica sua versão e faz uma seleção de teste. Se ela estiver ausente ou incompatível, aparece **Máscaras em NumPy** e a edição continua. Para diagnóstico, defina RVPAINT_NUMPY=1 antes de iniciar.
 
-O pincel e a classificação de contornos projetados, incluindo o laço, as formas e regiões varridas na edição de nós, usam o núcleo Rust. Ele divide os pontos em faixas de altura e examina apenas as faixas alcançadas por cada segmento. Formas de até oito pontos usam cálculo direto. A comunicação com o aplicativo usa lotes de até 131.072 pontos. A interface Qt, o refinamento, a visibilidade, a seleção por conectividade, o corte e os formatos continuam na arquitetura da 0.6. A separação entre geometria, pintura e interface foi inspirada na organização do [TextureCraft](https://github.com/storytold/texturecraft/blob/main/Cargo.toml).
+O pincel e a classificação de contornos projetados, incluindo o laço, as formas e regiões varridas na edição de nós, usam o núcleo Rust. Ele divide os pontos em faixas de altura e examina apenas as faixas alcançadas por cada segmento. Formas de até oito pontos usam cálculo direto. A comunicação com o aplicativo usa lotes de até 131.072 pontos. A interface Qt, a visibilidade, a seleção por conectividade, o corte e os formatos continuam na arquitetura da 0.6. A separação entre geometria, pintura e interface foi inspirada na organização do [TextureCraft](https://github.com/storytold/texturecraft/blob/main/Cargo.toml).
 
 Para compilar a partir dos fontes, instale as dependências Python de requirements.txt e uma ferramenta Rust com Cargo. Na raiz do repositório execute
 
@@ -80,14 +87,14 @@ No Linux, use python3.12 -m venv .venv e substitua o caminho do Python por .venv
 
 Em Corte, selecione **Faixa entre duas linhas**. Desenhe uma linha da esquerda para a direita passando pelos dois limites da peça. Conclua com Enter. Faça outra linha de fora a fora. As pontas são conectadas pelo menor percurso. **Exportar peças (.zip)** gera um ZIP com o recorte e o restante alinhados. Um STL pode conter vários corpos.
 
-Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes são passantes, exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
+Use **Contorno fechado ou anel** para uma forma ou dois limites aninhados. **Duas extremidades** recorta primeiro A e depois B do restante. Gera três arquivos, incluindo o meio. Os cortes exigem sólidos fechados e não incluem folga ou conectores. Os STL não carregam cor. O modelo de origem permanece intacto.
 
-## Limites da versão 0.7
+## Limites da versão 0.8
 
 - Os nós são coordenadas 3D. A forma pintada é uma aproximação por faces. Ao mover um nó, a área varrida é projetada na superfície visível, com refinamento localizado. Para uma dobra ou um trecho oculto, gire a peça e faça outra edição. Em superfícies muito próximas, confira o lado atingido.
 - A borda entre máscaras originais transfere faces e recalcula a máscara vizinha. As duas cores importadas recebem a mesma curva. Em desenhos separados, encaixe os dois extremos do trecho nos mesmos nós para compartilhar a borda. Sobrepor áreas sem coincidir os nós mantém os desenhos independentes. Projetos 0.5 com contornos já divergentes podem exigir nova importação do 3MF original. Uma curva simplificada pode diferir da borda exata por alguns triângulos. Junções com vários caminhos podem ficar abertas. A forma de um pincel, de um laço ou de uma curva sobre uma superfície muito irregular é reconstruída pela borda da máscara. Os nós podem diferir dos pontos de entrada.
 - Há limite de 500 mil nós por projeto e 15 filamentos. Use modelos de confiança. O carregamento e a edição de malhas densas podem demorar. A interface de edição está disponível no desktop.
-- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. Tem limite de cinco passagens e 220 mil faces adicionais por desenho, em modelos com menos de 2 milhões de faces. O pincel usa até 12 passagens e 160 mil faces novas. Nas canetas, o Snap segue as arestas. Desfazer reverte a pintura e esse refinamento juntos.
+- O modo Plano seleciona pelos centros projetados dos triângulos e verifica a primeira interseção de cada raio com Embree. O refinamento opcional subdivide a malha junto à projeção da borda, inclusive no verso, preservando as máscaras. O recorte vetorial em Rust usa triangulação de Delaunay com restrições (Spade), até 150 mil segmentos e 220 mil triângulos de substituição por operação. O refinamento de desenhos novos é limitado a modelos abaixo de 2 milhões de faces. Sem a biblioteca 0.8, o sistema volta à subdivisão aproximada. Edições sucessivas podem acumular triângulos. Se a precisão da malha não comportar a divisão, mova levemente o traço. O pincel usa até 12 passagens e 160 mil faces novas. Nas canetas, o Snap segue as arestas. Desfazer reverte a pintura e esse refinamento juntos.
 - Nas ferramentas Caneta e Bézier, o Snap na face usa pontos de contato reais e aproxima as curvas com caminhos pelas arestas. Em malhas muito grosseiras, refine antes. Um contorno escolhe o lado de menor área. Se essa seleção atingir 20% das faces ou mais, sem inversão, revise o dourado, clique no outro lado se necessário e confirme com Enter. Dois contornos exigem limites separáveis. Malhas abertas, junções não manifold ou caminhos sobrepostos podem impedir a seleção. O desenho do plano e o Snap permitem girar durante a pintura. O modo de corte mantém a vista bloqueada e permite encaixar em nós existentes. O preenchimento por região usa a face clicada.
 - A importação refina malhas abaixo de 24 mil triângulos. O comando Refinar malha ×4 reinicia o histórico. O Interior antigo segue disponível para bordas desenhadas com pincel.
 - O leitor e o gravador 3MF desta versão aceitam até 15 filamentos, transformação de componentes e pintura simples por triângulo. A exportação reúne o conjunto em uma malha. Não preserva mesas, perfis de impressão, suportes, texturas, modificadores ou subdivisões internas de cor. O formato .rvp é recomendado para continuar editando. A interoperabilidade com o Bambu Studio ainda precisa de teste no próprio fatiador.

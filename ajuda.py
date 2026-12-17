@@ -79,7 +79,7 @@ _PAGES = (
         (
             (
                 "Prepare a vista",
-                "Use uma malha fechada. Gire a peça antes de começar. A rotação fica bloqueada durante o corte, que atravessa toda a peça.",
+                "Use uma malha fechada. Gire a peça antes de começar. A rotação fica bloqueada durante o corte, com profundidade opcional. Em Região por cor, clique na peça para projetar a área conectada. Confira o resultado na prévia.",
             ),
             (
                 "Faixa entre duas linhas",
@@ -94,7 +94,7 @@ _PAGES = (
                 "Cubra cada ponta com uma forma fechada. O resultado inclui as duas extremidades e o meio em três arquivos.",
             ),
         ),
-        "Ao concluir, clique em Exportar peças (.zip). O ZIP contém as peças alinhadas, sem cores. Salve a pintura em .rvp para editar depois.",
+        "Clique em Pré-visualizar corte. Confira cada sólido e escolha Exportar peças (.zip). Esc volta ao desenho. O ZIP contém as peças alinhadas, sem cores. Salve a pintura em .rvp para editar depois.",
     ),
     (
         "&Navegação",

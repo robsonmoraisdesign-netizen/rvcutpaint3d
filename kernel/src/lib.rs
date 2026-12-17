@@ -4,6 +4,7 @@ use std::cell::RefCell;
 type Point = [f64; 2];
 mod masks;
 mod native;
+mod surface;
 
 /// Use half-open Y intervals so a ray through a vertex counts it only once.
 /// The filled side must match painting.polygon_test even at an exact boundary.

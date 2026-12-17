@@ -418,8 +418,6 @@ def _refine_near(
     m, basis, boundary, tolerance, budget, radius=0.0, padding=None, rounds=5
 ):
     """Conforming subdivision of faces near an offset of a sampled path."""
-    from core import Model, Layer, Mark
-
     if padding is None:
         padding = 0.55 * tolerance
     low = boundary.mins - radius
@@ -531,9 +529,16 @@ def _refine_near(
     keep[parent[:original]] = True
     survivors = np.flatnonzero(keep).astype("i")
     children = parent[original:]
-    parent = np.concatenate((survivors, children))
     f = np.vstack((m.f[survivors], f[original:]))
-    out = Model(p.copy(), f, m.base[parent], m.colors)
+    return _inherit(m, p.copy(), f, keep, children)
+
+
+def _inherit(m, p, f, keep, children):
+    from core import Model, Layer, Mark
+
+    survivors = np.flatnonzero(keep).astype("i")
+    parent = np.concatenate((survivors, children))
+    out = Model(p, f, m.base[parent], m.colors)
     out.warning = m.warning
     out.native = m.native
     out.folders = m.folders.copy()
@@ -571,3 +576,52 @@ def _refine_near(
     ]
     out.groups = {key: remap(ids) for key, ids in m.groups.items()}
     return out
+
+
+def conform(m, basis, paths, closed=True):
+    """Create a separate triangulation carrying the same surface and ownership."""
+    pieces = []
+    for path in paths:
+        p = np.asarray(path, float)
+        if p.ndim != 2 or p.shape[1] != 2 or not np.isfinite(p).all():
+            raise ValueError("Traçado inválido.")
+        if len(p) < 2:
+            continue
+        if closed and not np.array_equal(p[0], p[-1]):
+            p = np.vstack((p, p[0]))
+        pieces.append(np.stack((p[:-1], p[1:]), axis=1))
+    if not pieces:
+        return m
+    lines = np.concatenate(pieces)
+    lines = lines[np.any(lines[:, 0] != lines[:, 1], axis=1)]
+    if not len(lines):
+        return m
+    if native_masks.surface is None:
+        raise ValueError("Instale o núcleo Rust 0.8 para recortar a superfície.")
+    uv = np.ascontiguousarray((m.p.astype(float) - m.center) @ basis[:, :2])
+    local = _local_faces(uv, m.f, lines.min((0, 1)), lines.max((0, 1)))
+    if not len(local):
+        return m
+    w, tris = native_masks.patch(uv, m.f[local], lines)
+    if not len(tris):
+        return m
+    face = m.f[local[w[:, 0].astype(int)]]
+    weights = np.column_stack((1 - w[:, 1:].sum(1), w[:, 1:]))
+    xyz = np.einsum("ij,ijk->ik", weights, m.p[face]).astype("f")
+    p = np.vstack((m.p, xyz))
+    children = local[tris[:, 0]]
+    new = tris[:, 1:].astype("i")
+
+    # Reject orientation inversions and collapsed triangles after f32 rounding.
+    def normals(points, faces):
+        a, b, c = points[faces].astype(float).transpose(1, 0, 2)
+        return np.cross(b - a, c - a)
+
+    dots = (normals(p, new) * normals(m.p, m.f[children])).sum(1)
+    if not (dots > 0).all():
+        raise ValueError(
+            "A borda ficou próxima demais de um vértice. Desloque o traço ligeiramente."
+        )
+    keep = np.ones(len(m.f), bool)
+    keep[children] = False
+    return _inherit(m, p, np.vstack((m.f[keep], new)), keep, children)

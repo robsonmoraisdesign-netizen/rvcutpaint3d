@@ -52,6 +52,7 @@ def _load():
                 True,
                 False,
             ]:
+                fn.library = dll
                 return fn
         except (AttributeError, OSError, ct.ArgumentError):
             continue
@@ -99,3 +100,62 @@ def classify(points, poly, radius=None):
         ):
             return None
     return result
+
+
+def _surface():
+    if _engine is None:
+        return None
+    dll = _engine.library
+    fn = getattr(dll, "pc_surface", None)
+    if fn is None:
+        return None
+
+    def buf(dtype, rank, write=False):
+        flags = ["C_CONTIGUOUS", "ALIGNED"]
+        if write:
+            flags.append("WRITEABLE")
+        return np.ctypeslib.ndpointer(dtype=dtype, ndim=rank, flags=flags)
+
+    n = ct.c_size_t
+    fn.argtypes = [
+        buf("d", 2),
+        n,
+        buf("i", 2),
+        n,
+        buf("d", 3),
+        n,
+        buf("d", 2, True),
+        buf("I", 2, True),
+        n,
+        buf("I", 1, True),
+    ]
+    fn.restype = ct.c_int32
+    return fn
+
+
+surface = _surface()
+
+
+def patch(uv, faces, lines):
+    capacity = 220000
+    if uv.shape[1:] != (2,) or faces.shape[1:] != (3,) or lines.shape[1:] != (2, 2):
+        raise ValueError("Dimensões inválidas para a superfície.")
+    weights = np.empty((capacity, 3), "d")
+    tris = np.empty((capacity, 4), "I")
+    counts = np.zeros(2, "I")
+    if not surface(
+        uv,
+        len(uv),
+        faces,
+        len(faces),
+        lines,
+        len(lines),
+        weights,
+        tris,
+        capacity,
+        counts,
+    ):
+        raise ValueError(
+            "Não foi possível dividir a superfície. Reduza a área ou simplifique o traço."
+        )
+    return weights[: counts[0]], tris[: counts[1]]

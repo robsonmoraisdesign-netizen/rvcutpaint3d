@@ -40,6 +40,7 @@ w.choose(0)
 drag((x - 120, y + 130), (x + 120, y + 130))
 w.back()
 assert len(w.m.layers) == before_layers
+w.kind.setCurrentIndex(0)
 w.mode(True)
 for j in (-80, 80):
     for i in (-260, 260):

@@ -1,5 +1,6 @@
 import math
 import direct
+import native_masks
 from shapes import shape_nodes
 import numpy as np
 from PySide6.QtCore import Qt, QPointF, Signal
@@ -23,6 +24,7 @@ from painting import (
     join_band,
     cubic,
     local_refine,
+    conform,
     refine_stroke,
 )
 
@@ -76,6 +78,7 @@ class View(QWidget):
         self.tool = 0
         self.cut = -1
         self.nodes = []
+        self.cut_front = None
         self.paths = []
         self.drag = None
         self.brush_mm = 4.0
@@ -232,6 +235,7 @@ class View(QWidget):
         return self.multiple if self.cut < 0 and self.tool in (1, 2, 3, 4, 5) else 0
 
     def clear(self):
+        self.cut_front = None
         self.paths = []
         self.pending = []
         self.reset()
@@ -260,6 +264,8 @@ class View(QWidget):
         self.notice.emit("Traçado cancelado.")
 
     def undo_point(self):
+        if self.cut == 3:
+            return self.clear()
         self.end_review()
         if self.nodes:
             self.nodes.pop()
@@ -474,6 +480,8 @@ class View(QWidget):
                 self.reset()
                 return self.notice.emit("Arraste para definir uma forma com área.")
             if self.cut >= 0:
+                if closed and not np.array_equal(ps[0], ps[-1]):
+                    ps = np.vstack((ps, ps[0]))
                 self.paths.append(ps)
                 self.reset()
                 return
@@ -553,12 +561,15 @@ class View(QWidget):
                         picker = Picker(refined)
                 elif self.adaptive and len(self.m.f) < 2000000:
                     paths = [ps, first] if self.multi == 2 else [ps]
-                    refined = local_refine(
-                        self.m,
-                        self.plane,
-                        paths,
-                        max(1.5 * self.factor(), self.m.size / 6000),
-                    )
+                    if native_masks.surface is not None:
+                        refined = conform(self.m, self.plane, paths)
+                    else:
+                        refined = local_refine(
+                            self.m,
+                            self.plane,
+                            paths,
+                            max(1.5 * self.factor(), self.m.size / 6000),
+                        )
                     if refined is not self.m:
                         self.prepared = refined
                         picker = Picker(refined)
@@ -615,10 +626,12 @@ class View(QWidget):
             if hit is not None and hit[0] in self.review[1]:
                 self.review_side(True)
             return
-        if self.cut >= 0 and len(self.paths) >= 2:
+        if self.cut in (0, 1, 2) and len(self.paths) >= 2:
             return self.notice.emit("Dois contornos prontos.")
         if self.tool == 8:
-            if direct.grab(self, pos, e.modifiers() & Qt.ShiftModifier):
+            if self.cut < 0 and direct.grab(
+                self, pos, e.modifiers() & Qt.ShiftModifier
+            ):
                 return
             hit = self.picker.hit(self.local(pos), self.basis())
             if hit is not None:
@@ -673,11 +686,15 @@ class View(QWidget):
             self.notice.emit(
                 "Enter conclui este limite de corte."
                 if self.cut >= 0
-                else "Enter conclui o primeiro limite."
-                if self.multi and not self.pending
-                else "Clique no início ou pressione Enter para pintar."
-                if self.closed()
-                else "Pressione Enter para concluir a linha."
+                else (
+                    "Enter conclui o primeiro limite."
+                    if self.multi and not self.pending
+                    else (
+                        "Clique no início ou pressione Enter para pintar."
+                        if self.closed()
+                        else "Pressione Enter para concluir a linha."
+                    )
+                )
             )
         else:
             self.shift = False
@@ -771,7 +788,7 @@ class View(QWidget):
         self.curve_edit.emit(k, old, np.delete(old, j, axis=0))
 
     def mouseDoubleClickEvent(self, e):
-        if self.tool == 8 and e.button() == left:
+        if self.cut < 0 and self.tool == 8 and e.button() == left:
             self.drag = None
             direct.insert(self, xy(e.position()))
             return

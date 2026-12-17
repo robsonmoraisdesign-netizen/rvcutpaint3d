@@ -98,3 +98,28 @@ As primeiras colunas classificam todos os centros projetados. As últimas usam P
 - Quatro testes de unidade em Rust e 67 testes Python com a biblioteca ativa. Em NumPy dois testes exclusivos da biblioteca são ignorados. Roteiro gráfico e seleção no vaso com 1.376.256 faces em ambos os modos, 27.594 faces selecionadas sem omissões nem extras.
 - A revisão independente comparou 599.880 classificações em cada motor com aritmética inteira. Corrigida a perda de tangências do pincel com distância exata ou coordenadas decimais. Raios inválidos são recusados. test_native.py cobre estes casos, buffers não contíguos, lotes, validação de dimensões e alternativa automática.
 - O pacote Win64 inclui paintcut_geometry.dll compilada para x86_64-pc-windows-gnu. Conferidos o formato, os símbolos e a integridade do ZIP. Abertura nativa no Windows e testes no fatiador pendentes. Use arquivos de origem confiável, pois descompactação e expansão de componentes muito grandes ainda podem consumir memória excessiva.
+
+## 0.8 · superfície e cortes
+
+Compilar com Cargo em release antes de testar. Resultados em Linux, Python 3.12, Rust 1.88, Qt offscreen e VTK 9.5.2.
+
+- `cargo test --manifest-path kernel/Cargo.toml` passou em 5 testes.
+- `python -m unittest discover` passou em 68 testes e `python -m unittest qa_regression` em outros 9. O revisor independente repetiu 9 casos da integração, já incluídos na contagem de descoberta.
+- `python gui_test.py` e `python gui_cut_test.py` passaram. Verificações incluem anel reimportado de 3MF com área de 32 mm², fronteira movida entre duas cores, arco visível em esfera, rejeição de coordenadas inválidas, preservação do verso e grupos, recorte em cubo de 10 mm com profundidade 2 mm e volumes de 200 e 800 mm³, isolamento e cancelamento da prévia.
+- Riscos observados na 0.7 incluíam seleção e vetor divergindo sem faces válidas, arco parcialmente oculto pela superfície e acesso limitado a formas no corte inicial. A 0.8 rejeita edições sem região resolvida, tolera arcos rasos entre nós visíveis e começa em contorno fechado. A faixa entre duas linhas continua restrita a traços abertos.
+- Em uma sequência de dez círculos deslocados em 0,1 mm, o arredondamento de coordenadas causou uma inversão de triângulo. Ajustada a tolerância de encaixe. No reteste as dez operações passaram com duas faces por aresta. A malha cresceu, portanto projetos longos ainda precisam de otimização.
+
+### Edição de uma borda do vaso
+
+Uma execução de `python benchmark_edit.py .` por versão em 1366 × 768. Mesmo deslocamento de 4,539 mm. Mediana do arraste em 24 eventos. O tempo de soltar inclui atualização da janela. A medição é local e varia com CPU e renderização.
+
+| Faces iniciais | Versão | Arraste por evento | Soltar | Novas faces |
+| ---: | --- | ---: | ---: | ---: |
+| 86.016 | 0.7 | 1,17 ms | 124,83 ms | 27.666 |
+| 86.016 | 0.8 | 1,25 ms | 83,66 ms | 1.340 |
+| 1.376.256 | 0.7 | 1,31 ms | 1.119,78 ms | 21.154 |
+| 1.376.256 | 0.8 | 1,24 ms | 1.007,96 ms | 3.088 |
+
+Na 0.8, a soma das áreas projetadas selecionadas e a referência por centroides deram 20,3376 mm² nas duas malhas. Nenhum centro indevido ou ausente, nenhuma face traseira pintada e nenhuma face com propriedade de cor duplicada ou ausente. Esse ensaio não garante erro zero para outras curvas. A edição grande ainda bloqueia a janela ao soltar. A mediana da seleção no modelo grande passou de 12,82 para 14,79 ms.
+
+Pendências incluem execução nativa no Windows, teste no Bambu Studio, validação em alta densidade, conectores, folgas e edição persistente de sólidos. A superfície de trabalho ainda acumula subdivisões. O Snap de caneta em 360 graus continua usando caminhos na malha.

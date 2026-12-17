@@ -441,7 +441,48 @@ def edgekeys(f):
     return ((np.minimum(a, b) << 32) | np.maximum(a, b)).ravel()
 
 
-def split(model, paths, frame, mode):
+def region_paths(model, seed, basis):
+    """Connected patch of the displayed colour. Project front-facing facets."""
+    slots = model.slots()
+    ids = model.flood(seed, block=slots != slots[seed])
+    tri = (model.p[model.f[ids]].astype(float) - model.center) @ basis
+    u, v = tri[:, 1, :2] - tri[:, 0, :2], tri[:, 2, :2] - tri[:, 0, :2]
+    tri = tri[u[:, 0] * v[:, 1] > u[:, 1] * v[:, 0]]
+    if not len(tri) or len(tri) > 250000:
+        raise ValueError("Gire a região para a câmera ou escolha uma região menor.")
+    section = md.CrossSection(tri[:, :, :2].copy(), md.FillRule.Positive)
+    paths = [np.vstack((p, p[0])) for p in section.to_polygons() if len(p) >= 3]
+    if not paths:
+        raise ValueError("Nenhuma área projetada.")
+    return paths, float(tri[:, :, 2].max())
+
+
+def split(model, paths, frame, mode, depth=None, front=None):
+    frame = np.asarray(frame, float)
+    if (
+        mode not in (0, 1, 2, 3)
+        or frame.shape != (3, 4)
+        or not np.isfinite(frame).all()
+        or not paths
+        or (mode in (0, 2) and len(paths) != 2)
+        or (mode == 1 and len(paths) > 2)
+    ):
+        raise ValueError("Confira o modo e a quantidade de contornos.")
+    paths = [np.asarray(p, float) for p in paths]
+    if any(
+        p.ndim != 2
+        or p.shape[1] != 2
+        or len(p) < (2 if mode == 0 else 3)
+        or not np.isfinite(p).all()
+        for p in paths
+    ):
+        raise ValueError("Contorno incompleto ou inválido.")
+    if depth is not None and (
+        not np.isfinite(depth)
+        or depth <= 0
+        or (front is not None and not np.isfinite(front))
+    ):
+        raise ValueError("Profundidade inválida.")
     mesh = md.Mesh(model.p.copy(), model.f.astype(np.uint32))
     mesh.merge()
     solid = md.Manifold(mesh)
@@ -457,7 +498,15 @@ def split(model, paths, frame, mode):
         if section.is_empty():
             raise ValueError("Contorno sem área.")
         d = model.size * 2
-        return section.extrude(2 * d).translate([0, 0, -d]).transform(frame)
+        bottom = -d
+        if depth is not None:
+            top = (
+                front
+                if front is not None
+                else ((model.p - model.center) @ frame[:, 2]).max()
+            )
+            bottom = max(-d, top - depth)
+        return section.extrude(d - bottom).translate([0, 0, bottom]).transform(frame)
 
     if mode == 2:
         a, rest = solid.split(tool(paths[:1]))
@@ -477,4 +526,8 @@ def split(model, paths, frame, mode):
         for p in parts.values()
     ):
         raise ValueError("Uma peça ficou vazia. Reposicione os contornos.")
+    if not np.isclose(
+        sum(p.volume() for p in parts.values()), solid.volume(), rtol=1e-5
+    ):
+        raise ValueError("A soma dos volumes mudou. Revise o corte.")
     return parts

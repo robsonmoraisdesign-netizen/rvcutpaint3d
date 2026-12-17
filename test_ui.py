@@ -53,7 +53,8 @@ class EditorTests(unittest.TestCase):
         self.assertEqual((v.tool, v.cut, len(v.nodes)), (2, -1, 1))
         w.ask = lambda _: True
         w.cut.click()
-        self.assertEqual((v.tool, v.cut, len(v.nodes)), (1, 0, 0))
+        self.assertEqual((v.tool, v.cut, len(v.nodes)), (1, 1, 0))
+        self.assertTrue(w.tools[4].isEnabled() and w.tools[5].isEnabled())
         self.assertFalse(v.anchored)
         self.assertFalse(w.run.isEnabled())
 

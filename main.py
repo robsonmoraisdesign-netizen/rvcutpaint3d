@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QTabWidget,
 )
-from core import Model, Layer, Mark, split
+from core import Model, Layer, Mark, split, region_paths
+from cut_preview import CutPreview
 from formats import read, write3mf, write_parts
 from viewport import View
 from colorpanel import ColorPanel
@@ -128,7 +129,7 @@ def demo():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.7")
+        self.setWindowTitle("RV PaintCut 3D   •   0.8")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -392,20 +393,33 @@ class Window(QMainWindow):
                 "Faixa entre duas linhas",
                 "Contorno fechado ou anel",
                 "Duas extremidades",
+                "Região por cor",
             ],
         )
         self.op.setAccessibleName("Operação de máscara")
         self.kind.setAccessibleName("Tipo de corte")
+        self.kind.setCurrentIndex(1)
         self.kind.currentIndexChanged.connect(lambda _: self.mode(True))
         self.instructions = label(c, "", "hint")
         self.npaths = label(c, "")
         cr = row(c)
-        button(cr, "Voltar", self.v.undo_point)
+        self.cut_back = button(cr, "Voltar um ponto", self.v.undo_point)
         button(cr, "Limpar", self.v.clear)
-        self.run = button(c, "Exportar peças (.zip)", self.slice, "primary")
+        self.depth = QDoubleSpinBox()
+        self.depth.setDecimals(2)
+        self.depth.setRange(0, 10000)
+        self.depth.setSingleStep(0.1)
+        self.depth.setSpecialValueText("Atravessar a peça")
+        self.depth.setSuffix(" mm")
+        self.depth.setAccessibleName(
+            "Profundidade em milímetros. Zero atravessa a peça."
+        )
+        label(c, "PROFUNDIDADE")
+        c.addWidget(self.depth)
+        self.run = button(c, "Pré-visualizar corte", self.slice, "primary")
         label(
             c,
-            "O corte atravessa todo o sólido. As peças saem alinhadas em um ZIP. A pintura permanece no projeto.",
+            "Zero atravessa a peça. A profundidade parte do plano frontal da região por cor ou do modelo nos demais modos. Confira o encaixe na prévia. O ZIP contém os STL alinhados.",
             "hint",
         )
         r.setStretch(1, 1)
@@ -538,7 +552,7 @@ class Window(QMainWindow):
                 else "Desenhe o segundo limite"
             )
             if len(v.paths) == 2:
-                text = "Pronto para exportar as peças"
+                text = "Prévia disponível"
             elif len(v.paths) == 1 and v.cut == 1:
                 text = "Primeiro contorno pronto · Segundo opcional"
             self.step.setText("Corte   /   " + text)
@@ -604,19 +618,29 @@ class Window(QMainWindow):
                 "Gire para conferir. Clique na outra região para trocar. Enter aplica a seleção dourada."
             )
             self.reverse.setEnabled(False)
+        if v.cut == 3:
+            self.step.setText(
+                "Corte por cor  /  "
+                + ("Prévia disponível" if v.paths else "Clique em uma região")
+            )
+            self.hint.setText(
+                "Selecione uma cor diretamente no modelo. Limpar libera a rotação."
+            )
         self.blank.setVisible(v.cut < 0 and v.tool != 8)
         self.point_back.setVisible(v.tool in (1, 2) or bool(v.pending))
         self.escape.setVisible(bool(v.nodes or v.pending))
         if self.blank.isChecked() and v.cut < 0 and not v.review:
             self.apply_btn.setText("Concluir ↵")
         self.apply_btn.setAccessibleName(self.apply_btn.text().replace("↵", "").strip())
-        self.sketch.setVisible(paint or can_snap_nodes)
+        self.sketch.setVisible(paint or (v.cut != 3 and can_snap_nodes))
         self.sketch.reflow()
 
     def drawing(self):
         return bool(self.v.nodes or self.v.pending or self.v.paths)
 
     def choose(self, i, force=False):
+        if not force and not self.tools[i].isEnabled():
+            return
         if not force and i == self.v.tool:
             self.tools[i].setChecked(True)
             return
@@ -677,27 +701,68 @@ class Window(QMainWindow):
                 "Use duas linhas abertas. Comece e termine fora da peça. Pressione Enter depois de cada linha.",
                 "Faça um contorno fechado. Para um anel, desenhe outro dentro dele.",
                 "Cubra cada extremidade com uma forma fechada. A parte que sobrar será o meio.",
+                "Clique na cor. A região conectada será projetada pela vista atual. Clique em outra para trocar.",
             ][self.kind.currentIndex()]
         )
         for j, b in enumerate(self.tools):
-            b.setEnabled(not cut or (1 <= j <= 5 and (self.v.cut != 0 or j <= 3)))
-        self.choose(1 if cut else 8, force=True)
+            b.setEnabled(
+                j == 8
+                if self.v.cut == 3
+                else not cut or (1 <= j <= 5 and (self.v.cut != 0 or j <= 3))
+            )
+        self.choose(1 if cut and self.v.cut != 3 else 8, force=True)
+        self.cutstatus()
 
     def cutstatus(self):
         self.settings()
         n = len(self.v.paths)
-        self.npaths.setText(f"{n} de 2 contornos")
-        self.run.setEnabled(not self.v.nodes and n >= (1 if self.v.cut == 1 else 2))
+        mode = self.v.cut
+        ready = not self.v.nodes and n >= (1 if mode in (1, 3) else 2)
+        if mode == 3:
+            text = "Região selecionada" if n else "Selecione uma região"
+        elif self.v.nodes:
+            text = (
+                "Enter conclui o traço"
+                if self.v.tool in (1, 2)
+                else "Solte para concluir"
+            )
+        elif n == 1 and mode == 1:
+            text = "1 contorno pronto · segundo opcional"
+        else:
+            text = f"{n} de 2 limites" if mode != 1 or n else "Desenhe um contorno"
+        self.npaths.setText(text)
+        self.cut_back.setVisible(mode != 3)
+        self.run.setEnabled(ready)
 
     def slice(self):
-        path = QFileDialog.getSaveFileName(
-            self, "Salvar peças", "RV-Corte.zip", "ZIP (*.zip)"
-        )[0]
-        if path:
-            frame = np.column_stack((self.v.basis(), self.m.center))
-            parts = split(self.m, self.v.paths, frame, self.v.cut)
-            write_parts(parts, path)
-            self.note(f"{len(parts)} sólidos exportados.")
+        if not self.run.isEnabled():
+            return
+        frame = np.column_stack((self.v.basis(), self.m.center))
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                parts = split(
+                    self.m,
+                    self.v.paths,
+                    frame,
+                    self.v.cut,
+                    self.depth.value() or None,
+                    self.v.cut_front if self.v.cut == 3 else None,
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+            preview = CutPreview(self, parts)
+            if not preview.exec():
+                return
+            path = QFileDialog.getSaveFileName(
+                self, "Salvar peças", "RV-Corte.zip", "ZIP (*.zip)"
+            )[0]
+            if path:
+                write_parts(parts, path)
+                self.note(f"{len(parts)} peças exportadas.")
+        except (ValueError, RuntimeError, OSError) as error:
+            self.note(str(error))
+            self.npaths.setText(str(error))
 
     def snapshot(self):
         return (
@@ -741,6 +806,8 @@ class Window(QMainWindow):
         self.dirty = True
 
     def restore(self, src, dst):
+        if self.drawing():
+            return self.note("Conclua ou limpe os contornos antes de restaurar.")
         if src:
             self.v.end_review()
             dst.append(self.snapshot())
@@ -787,7 +854,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.7"
+            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.8"
         )
 
     def detail(self):
@@ -806,6 +873,8 @@ class Window(QMainWindow):
         self.show_curves()
 
     def select(self, i):
+        if self.v.cut >= 0:
+            return self.note("Volte a Pintura para editar geometrias.")
         if self.drawing():
             return self.note("Conclua o desenho primeiro.")
         self.i = i
@@ -857,6 +926,16 @@ class Window(QMainWindow):
         self.note("Filamento atualizado em todas as geometrias que o usam.")
 
     def pick_face(self, face):
+        if self.v.cut == 3:
+            try:
+                paths, front = region_paths(self.m, face, self.v.basis())
+            except ValueError as error:
+                self.v.clear()
+                return self.note(str(error))
+            self.v.paths, self.v.cut_front = paths, front
+            self.v.changed.emit()
+            self.v.update()
+            return
         i = self.at_face(face)
         if i is not None:
             self.select(i)
@@ -1144,8 +1223,8 @@ class Window(QMainWindow):
             self.note("3MF exportado. Confira os filamentos no fatiador.")
 
     def closeEvent(self, event):
-        if (self.dirty or self.v.nodes or self.v.pending) and not self.ask(
-            "Fechar sem salvar as alterações?"
+        if (self.dirty or self.drawing()) and not self.ask(
+            "Fechar e descartar alterações e contornos provisórios?"
         ):
             event.ignore()
         else:

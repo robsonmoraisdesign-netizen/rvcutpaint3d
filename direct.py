@@ -1,6 +1,8 @@
 """Interactive surface curves. Anchors and both handles live in model coordinates."""
 
 import numpy as np
+import native_masks
+from painting import conform
 from PySide6.QtCore import Qt, QPointF, QLineF
 from PySide6.QtGui import QColor, QPen
 from painting import polygon_test, Picker, _refine_near
@@ -35,14 +37,39 @@ def sample(nodes, closed, steps=12):
     return np.vstack((points.reshape(-1, nodes.shape[-1]), a[0 if closed else -1]))
 
 
-def visible(view, xyz):
+def visible(view, xyz, steps=1, lengths=None):
     pick = view.picker
     b = view.basis()
     arr = (xyz - view.m.center) * pick.scale
     hit = pick.cast(arr, b[:, 2], True)
-    return (hit["primID"] < 0) | (
-        hit["tfar"] >= 160 - max(view.factor() * 1.8 * pick.scale, 0.0003)
-    )
+    gap = (160 - hit["tfar"]) / pick.scale
+    tol = max(view.factor() * 1.8, 0.0003 / pick.scale)
+    touched = hit["primID"] >= 0
+    valid = ~touched | (gap <= tol)
+    if steps <= 1 or valid.all():
+        return valid
+    # A chord between two surface anchors can lie inside a convex part.
+    # Bridge a shallow continuous arc, never a depth jump or a hidden anchor.
+    gap[~touched] = 1e30
+    offset = 0
+    for count in lengths or [len(xyz)]:
+        end = offset + count
+        if count > 1:
+            span = slice(offset, end - 1, steps)
+            other = slice(offset + steps, end, steps)
+            anchors = valid[offset:end:steps] & touched[offset:end:steps]
+            chord = np.linalg.norm(xyz[span] - xyz[other], axis=1)
+            depth = np.lib.stride_tricks.sliding_window_view(
+                gap[offset:end], steps + 1
+            )[::steps]
+            safe = anchors[:-1] & anchors[1:] & (depth.max(1) <= 0.12 * chord + tol)
+            safe &= (
+                np.max(np.abs(np.diff(depth, axis=1)), axis=1)
+                <= 2 * chord / steps + tol
+            )
+            valid[offset : end - 1].reshape(-1, steps)[safe] = True
+        offset = end
+    return valid
 
 
 def overlay(v, p):
@@ -63,18 +90,24 @@ def overlay(v, p):
     )
     if v.cached_key != key:
         count = sum(map(len, v.curves))
-        steps = 12 if count < 2500 else 4 if count < 30000 else 1
+        steps = 16 if count < 2500 else 4 if count < 30000 else 1
         lines = [sample(ns, cl, steps) for ns, cl in zip(v.curves, v.loop_flags)]
         xyz = np.concatenate(lines)
         xy = v.project(xyz)
-        valid = visible(v, xyz)
-        valid &= (
+        valid = visible(v, xyz, steps, list(map(len, lines)))
+        on_screen = valid & (
             (xy[:, 0] >= -10)
             & (xy[:, 1] >= -10)
             & (xy[:, 0] <= v.width() + 10)
             & (xy[:, 1] <= v.height() + 10)
         )
+        # Clip segments, not endpoints. A line may cross the entire viewport.
         ok = valid[1:] & valid[:-1]
+        for axis, size in enumerate((v.width(), v.height())):
+            x = xy[:, axis]
+            ok &= (np.maximum(x[:-1], x[1:]) >= -10) & (
+                np.minimum(x[:-1], x[1:]) <= size + 10
+            )
         ok[np.cumsum(list(map(len, lines)))[:-1] - 1] = False
         if active is not None:
             k, j = active
@@ -89,7 +122,7 @@ def overlay(v, p):
         v.handles = {}
         occupied = set()
         for k, (ns, line) in enumerate(zip(v.curves, lines)):
-            for j in np.flatnonzero(valid[idx : idx + len(ns) * steps : steps]):
+            for j in np.flatnonzero(on_screen[idx : idx + len(ns) * steps : steps]):
                 pt = xy[idx + j * steps]
                 cell = tuple((pt / 12).astype(int))
                 if cell in occupied and v.anchor != (k, j):
@@ -113,7 +146,7 @@ def overlay(v, p):
         )
         pts = sample(ns[indices], False, 24)
         xy = v.project(pts)
-        vis = visible(v, pts)
+        vis = visible(v, pts, 24)
         moving = [
             QLineF(*xy[i], *xy[i + 1]) for i in np.flatnonzero(vis[1:] & vis[:-1])
         ]
@@ -356,7 +389,9 @@ def update_mask(v, index, k, old, new):
     tol = max(v.factor(), m.size / 8000)
     width = max(3 * tol, min(m.size / 280, 0.6))
     out = m
-    if len(new) <= len(old) and len(m.f) < 2000000:
+    if len(new) <= len(old) and native_masks.surface is not None:
+        out = conform(m, basis, [c], closed=False)
+    elif len(new) <= len(old) and len(m.f) < 2000000:
         counts = np.clip(
             np.ceil(np.linalg.norm(np.diff(c, axis=0), axis=1) / tol), 1, 1024
         ).astype(int)
@@ -375,16 +410,19 @@ def update_mask(v, index, k, old, new):
     pick = v.picker if out.f is m.f else Picker(out)
     v.prepared_picker = pick
     mates = _link(out, index, k, old, new)
-    if len(new) > len(old):
+    if len(new) > len(old) or (
+        out.layers[index].vector.get("free") and not out.layers[index].filled
+    ):
         return out
     target = out.layers[index]
     mask = target.mask(len(out.f))
     sketch = target.vector.get("sketch") and closed
     if sketch:
         # Use the entire silhouette for a simple sketch facing the camera.
-        r = sample(new, True, min(48, max(1, 60000 // len(new))))
+        density = min(48, max(1, 60000 // len(new)))
+        r = sample(new, True, density)
         silhouette = (r - m.center) @ basis[:, :2]
-        if visible(v, r).all() and not target.origin:
+        if visible(v, r, density).all() and not target.origin:
             bounds = np.vstack(
                 [silhouette, (sample(old, True, steps) - m.center) @ basis[:, :2]]
             )
@@ -393,6 +431,8 @@ def update_mask(v, index, k, old, new):
                 lambda p: np.ones(len(p), bool),
                 bounds=(bounds.min(0) - width, bounds.max(0) + width),
             )
+            if not len(ids) and target.filled:
+                raise ValueError("Nenhuma superfície visível para a pintura.")
             uv = pick.centers[ids] @ basis[:, :2] / pick.scale
             mask[ids] = polygon_test(uv, silhouette)
             target.marks = [Mark("Curva 3D", 0, np.flatnonzero(mask).astype("i"))]
@@ -416,7 +456,7 @@ def update_mask(v, index, k, old, new):
         bounds=(border.min(0) - width, border.max(0) + width),
     )
     if not len(ids):
-        return out
+        raise ValueError("Borda sem região visível. Gire a peça e tente novamente.")
     xyz = pick.centers[ids] / pick.scale
     reach = (
         max(5 * width, np.max(np.linalg.norm(new - old, axis=2)) * 1.8)
@@ -426,7 +466,7 @@ def update_mask(v, index, k, old, new):
     ok = cKDTree(np.vstack([source, dest])).query(xyz)[0] <= reach
     ids, uv = ids[ok], xyz[ok] @ basis[:, :2]
     if not len(ids):
-        return out
+        raise ValueError("Borda sem região visível. Gire a peça e tente novamente.")
     # Classify from the final boundary. Never invert a strip of already
     # approximated triangles. Infer which side belongs to the selected colour.
     side, dist, t, j, n = _side(uv, a)
@@ -443,7 +483,7 @@ def update_mask(v, index, k, old, new):
             if l.origin and i != index and l.mask(len(out.f))[ids[local]].any()
         ]
     if target.origin and not linked:
-        return out
+        raise ValueError("Borda sem região visível. Gire a peça e tente novamente.")
     if linked:
         owners = np.full(len(ids), -1, int)
         for i in linked:
@@ -453,7 +493,7 @@ def update_mask(v, index, k, old, new):
     if not votes.any():
         votes = change
     if not votes.any():
-        return out
+        raise ValueError("Borda sem região visível. Gire a peça e tente novamente.")
     sign = np.mean(side[votes] == mask[ids[votes]]) >= 0.5
     desired = after == sign
     if linked:
@@ -463,7 +503,9 @@ def update_mask(v, index, k, old, new):
         elif removed.any():
             candidates = np.flatnonzero(owners >= 0)
             if not len(candidates):
-                return out
+                raise ValueError(
+                    "Borda sem região visível. Gire a peça e tente novamente."
+                )
             owners[removed] = owners[
                 candidates[cKDTree(uv[candidates]).query(uv[removed])[1]]
             ]
