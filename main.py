@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import native_masks
 import manifold3d as md
-from PySide6.QtCore import QEvent, Qt, QSize, QSignalBlocker
+from PySide6.QtCore import QEvent, Qt, QSize, QSignalBlocker, QSettings
 from PySide6.QtGui import QColor, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -144,7 +144,7 @@ class CutDepth(QDoubleSpinBox):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.11")
+        self.setWindowTitle("RV PaintCut 3D   •   0.12")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -406,6 +406,21 @@ class Window(QMainWindow):
         self.smooth.setChecked(True)
         self.smooth.toggled.connect(self.settings)
         controls.addWidget(self.smooth)
+        self.preferences = QSettings("RV", "PaintCut3D")
+        self.quality = QComboBox()
+        self.quality.setAccessibleName("Definição das bordas")
+        self.quality.setToolTip(
+            "Meta de refinamento em milímetros. Valores menores aumentam o detalhe e o processamento. "
+            "O limite de faces pode reduzir a precisão."
+        )
+        for name, mm in (("Rápida", .25), ("Normal", .10), ("Fina", .05), ("Muito fina", .02)):
+            self.quality.addItem(f"{name} · {mm:.2f} mm".replace(".", ","), mm)
+        saved = self.preferences.value("paint/detail", .10, type=float)
+        index = self.quality.findData(saved)
+        self.quality.setCurrentIndex(index if index >= 0 else 1)
+        self.quality.currentIndexChanged.connect(self.change_quality)
+        controls.addWidget(self.quality)
+        self.quality_hint = label(controls, "", "hint")
         self.through = QCheckBox("Atravessar o modelo")
         controls.addWidget(self.through)
         self.through.toggled.connect(self.settings)
@@ -588,6 +603,11 @@ class Window(QMainWindow):
     def note(self, text):
         self.tip.setText(text)
 
+    def change_quality(self, *_):
+        self.preferences.setValue("paint/detail", self.quality.currentData())
+        self.settings()
+        self.v.update()
+
     def settings(self, *_):
         v = self.v
         pen = v.tool in (1, 2)
@@ -628,6 +648,22 @@ class Window(QMainWindow):
         self.contours.setVisible(drawing and v.tool != 0)
         refine = drawing and not v.anchored and (native_masks.surface is not None or len(self.m.f) < 2000000)
         self.smooth.setVisible(refine)
+        self.smooth.setEnabled(not locked)
+        v.detail_mm = self.quality.currentData()
+        self.quality.setVisible(refine and self.smooth.isChecked())
+        self.quality.setEnabled(not locked)
+        self.quality_hint.setVisible(drawing)
+        if v.anchored:
+            quality_text = "Snap 3D · segue as arestas da malha"
+        elif not refine:
+            quality_text = "Malha grande · refinamento indisponível sem Rust"
+        elif not self.smooth.isChecked():
+            quality_text = "Sem refinamento · usa as faces existentes"
+        elif native_masks.surface is None:
+            quality_text = "Bordas · subdivisão local e ajuste ao contorno"
+        else:
+            quality_text = "Bordas · recorte vetorial com Rust"
+        self.quality_hint.setText(quality_text)
         self.through.setVisible(plane)
         v.through = plane and self.through.isChecked()
         v.adaptive = refine and self.smooth.isChecked()
@@ -1411,6 +1447,7 @@ class Window(QMainWindow):
         if not len(ids) and not self.blank.isChecked():
             return self.note("Nenhuma face atingida.")
         out = self.v.prepared or self.m
+        fallback = self.v.used_fallback
         op = (
             operation
             if operation is not None
@@ -1456,7 +1493,9 @@ class Window(QMainWindow):
         self.layer.visible = True
         self.refresh()
         self.note(
-            f"{self.layer.name} · {int(mask.sum())} faces · Selecione a geometria para editar os nós."
+            f"{self.layer.name} · {int(mask.sum())} faces · "
+            + ("Recorte vetorial indisponível. Usei subdivisão local."
+               if fallback else "Selecione a geometria para editar os nós.")
         )
 
     def fill(self, seed):

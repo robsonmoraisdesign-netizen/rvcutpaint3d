@@ -23,7 +23,7 @@ from painting import (
     stroke_test, brush_paths, inside_paths,
     join_band,
     cubic,
-    local_refine,
+    local_refine, align_boundary, curve_steps,
     conform,
     refine_stroke,
 )
@@ -104,6 +104,8 @@ class View(QWidget):
         self.plane = None
         self.pending = []
         self.adaptive = True
+        self.detail_mm = 0.10
+        self.used_fallback = False
         self.prepared = None
         self.surface = None
         self.review = None
@@ -250,6 +252,7 @@ class View(QWidget):
 
     def reset(self):
         self.ink = None
+        self.used_fallback = False
         self.end_review()
         self.nodes = []
         self.drag = None
@@ -334,7 +337,7 @@ class View(QWidget):
             if not len(controls):
                 return np.array([nodes[0][0]])
             return direct.sample(
-                controls, True, 48 if np.any(controls[:, 0] != controls[:, 1]) else 1
+                controls, True, curve_steps(controls, self.detail_mm / 8, 48) if np.any(controls[:, 0] != controls[:, 1]) else 1
             )
         if self.tool != 2:
             return np.array([n[0] for n in nodes] + ([nodes[0][0]] if closed else []))
@@ -342,7 +345,7 @@ class View(QWidget):
             return np.array([nodes[0][0]])
         return np.vstack(
             [
-                cubic(a, b)
+                cubic(a, b, tolerance=self.detail_mm / 8)
                 for a, b in zip(nodes, nodes[1:] + (nodes[:1] if closed else []))
             ]
         )
@@ -509,6 +512,7 @@ class View(QWidget):
         if self.tool in (4, 5) and len(self.nodes) < 2:
             return self.reset()
         try:
+            self.used_fallback = False
             ps = self.points(self.nodes, closed)
             if self.tool in (4, 5) and len(ps) < 4:
                 self.reset()
@@ -574,7 +578,7 @@ class View(QWidget):
                 if self.multi == 1:
                     ps = join_band(np.asarray(self.pending), ps)
                 if self.tool == 0:
-                    radius = self.brush * self.factor() / 2
+                    radius = self.brush_mm / 2
                     mask = lambda uv: stroke_test(uv, ps, radius)
                 elif self.multi == 2:
                     first = np.asarray(self.pending)
@@ -582,42 +586,37 @@ class View(QWidget):
                 else:
                     mask = lambda uv: polygon_test(uv, ps)
                 picker = self.picker
-                if self.tool == 0 and self.adaptive:
-                    self.ink = brush_paths(ps, radius, self.factor())
-                    mask = lambda uv: inside_paths(uv, self.ink)
-                    if native_masks.surface is not None:
-                        # A near-tangent intersection can round onto a float32
-                        # vertex. Retry with a subpixel change to the radius,
-                        # using exactly that contour for both mesh and vector.
-                        epsilon = min(self.factor() * .035, radius * .001)
-                        for delta in (0, epsilon, -epsilon):
-                            if delta:
-                                self.ink = brush_paths(ps, radius + delta, self.factor())
-                            try:
-                                refined = conform(self.m, self.plane, self.ink)
-                                break
-                            except ValueError:
-                                if delta < 0:
-                                    raise
+                if self.adaptive:
+                    if self.tool == 0:
+                        self.ink = brush_paths(ps, radius, self.detail_mm)
+                        paths = self.ink
+                        mask = lambda uv: inside_paths(uv, self.ink)
                     else:
-                        refined = refine_stroke(
-                            self.m, self.plane, ps, radius,
-                            max(self.factor(), self.m.size / 6000),
-                        )
-                    if refined is not self.m:
-                        self.prepared = refined
-                        picker = Picker(refined)
-                elif self.adaptive and (native_masks.surface is not None or len(self.m.f) < 2000000):
-                    paths = [ps, first] if self.multi == 2 else [ps]
+                        paths = [ps, first] if self.multi == 2 else [ps]
+                    refined = None
+                    fallback = False
                     if native_masks.surface is not None:
-                        refined = conform(self.m, self.plane, paths)
-                    else:
-                        refined = local_refine(
-                            self.m,
-                            self.plane,
-                            paths,
-                            max(1.5 * self.factor(), self.m.size / 6000),
-                        )
+                        try:
+                            refined = conform(self.m, self.plane, paths)
+                        except ValueError:
+                            # Keep the original radius and vector on numerical
+                            # failure. Never refine an unbounded large mesh.
+                            if len(self.m.f) >= 2000000:
+                                raise
+                            fallback = True
+                    if refined is None:
+                        if len(self.m.f) >= 2000000:
+                            raise ValueError("Malha grande demais para subdivisão local.")
+                        if self.tool == 0:
+                            refined = refine_stroke(
+                                self.m, self.plane, ps, radius, self.detail_mm
+                            )
+                        else:
+                            refined = local_refine(
+                                self.m, self.plane, paths, self.detail_mm
+                            )
+                        refined = align_boundary(refined, self.plane, mask)
+                    self.used_fallback = fallback
                     if refined is not self.m:
                         self.prepared = refined
                         picker = Picker(refined)

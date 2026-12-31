@@ -2,7 +2,7 @@
 
 import numpy as np
 import native_masks
-from painting import conform
+from painting import conform, curve_steps
 from PySide6.QtCore import Qt, QPointF, QLineF
 from PySide6.QtGui import QColor, QPen
 from painting import polygon_test, Picker, _refine_near
@@ -381,12 +381,14 @@ def update_mask(v, index, k, old, new):
     basis = v.basis()
     closed = v.loop_flags[k]
     prev, next_, ring = _local_paths(old, new, closed)
-    steps = max(2, min(48, 60000 // len(prev)))
+    precision = v.detail_mm
+    steps = max(2, min(max(curve_steps(path, precision / 8, 48)
+                           for path in (prev, next_)), 60000 // len(prev)))
     source = sample(prev, ring, steps) - m.center
     dest = sample(next_, ring, steps) - m.center
     a, c = source @ basis[:, :2], dest @ basis[:, :2]
     border = np.vstack([a, c[::-1]])
-    tol = max(v.factor(), m.size / 8000)
+    tol = max(precision, m.size * 1e-6)
     width = max(3 * tol, min(m.size / 280, 0.6))
     out = m
     if len(new) <= len(old) and native_masks.surface is not None:
@@ -402,7 +404,7 @@ def update_mask(v, index, k, old, new):
             ) / counts[j]
             dots = c[j] + np.diff(c, axis=0)[j] * frac[:, None]
             out = _refine_near(
-                m, basis, cKDTree(np.vstack((dots, c[-1]))), tol, 65000, rounds=7
+                m, basis, cKDTree(np.vstack((dots, c[-1]))), tol, 65000, rounds=16
             )
     if out is m:
         out = copy(m)
@@ -419,7 +421,7 @@ def update_mask(v, index, k, old, new):
     sketch = target.vector.get("sketch") and closed
     if sketch:
         # Use the entire silhouette for a simple sketch facing the camera.
-        density = min(48, max(1, 60000 // len(new)))
+        density = min(curve_steps(new, precision / 8, 48), max(1, 60000 // len(new)))
         r = sample(new, True, density)
         silhouette = (r - m.center) @ basis[:, :2]
         if visible(v, r, density).all() and not target.origin:
@@ -637,7 +639,7 @@ def drawn_path(v):
         d, c, _ = np.roll(nodes, -1, axis=0).transpose(1, 0, 2)
         mid = (a + 3 * b + 3 * c + d) / 8
         surf, hits = lift(v, (mid - v.m.center) @ v.plane[:, :2])
-        split = hits & (np.linalg.norm(mid - surf, axis=1) > v.factor() * 0.65)
+        split = hits & (np.linalg.norm(mid - surf, axis=1) > v.detail_mm * 0.65)
         if not split.any():
             break
         i = np.flatnonzero(split)

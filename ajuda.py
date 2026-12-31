@@ -32,6 +32,10 @@ _PAGES = (
                 "Arraste o título para liberar a área que quer pintar. Clique duas vezes no título para recolher ou reabrir o painel. Use Plano para projetar. Com Snap na face, comece sobre a peça. As formas ainda são projetadas.",
             ),
             (
+                "Definição das bordas",
+                "Ative Refinar bordas e escolha uma meta em milímetros. Comece com Normal (0,10 mm). Para letras e curvas pequenas, use Fina ou Muito fina. A escolha fica salva neste computador. A malha e o limite de processamento podem restringir a precisão. Caneta e Bézier com Snap 3D seguem as arestas existentes.",
+            ),
+            (
                 "3. Use o pincel",
                 "Ajuste Diâmetro em milímetros. Pressione sobre a peça, arraste e solte para aplicar a cor. Gire a peça para conferir as bordas. Use Ctrl + Z para desfazer a pincelada.",
             ),

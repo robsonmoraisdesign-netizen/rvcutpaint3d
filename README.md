@@ -1,6 +1,14 @@
-# RV PaintCut 3D 0.11
+# RV PaintCut 3D 0.12
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
+
+## Definição de pintura na 0.12
+
+No painel de desenho, ative **Refinar bordas**. Escolha **Rápida** (0,25 mm), **Normal** (0,10 mm), **Fina** (0,05 mm) ou **Muito fina** (0,02 mm). A preferência é local e vale para os próximos desenhos projetados. Não altera retroativamente as máscaras salvas. A meta orienta a amostragem das curvas e o refinamento local. O limite de faces e a precisão numérica podem impedir que a meta seja atingida. Em Caneta e Bézier com Snap 3D, o contorno ainda segue a malha.
+
+O núcleo Rust continua sendo a primeira opção para recortar o traçado. Na alternativa sem Rust, os triângulos são subdivididos perto do contorno e as interseções são compartilhadas entre faces vizinhas. A subdivisão modifica a triangulação de trabalho e pode ser desfeita junto com a pintura.
+
+Testes adicionais com `python -m unittest test_definition` e `python gui_definition_test.py`.
 
 ## Prévia integrada na 0.11
 
