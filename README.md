@@ -1,8 +1,16 @@
-# RV PaintCut 3D 0.10
+# RV PaintCut 3D 0.11
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
-## Cortes e mesas por filamento na 0.10
+## Prévia integrada na 0.11
+
+Na lateral de Pintura, escolha **Cortar região pintada**. Clique na região, ajuste a profundidade e use **Pré-visualizar corte**. A prévia ocupa a área central da janela. Clique em uma peça para destacá-la e localizar seu filamento na lateral. Clique no fundo para ver o conjunto.
+
+**Esc** ou **Voltar sem aplicar** preserva o desenho e as mesas anteriores. **Exportar STL (.zip)** mantém a prévia aberta. Para atualizar as mesas, use **Aplicar ao projeto**. A separação continua baseada na projeção da vista. Confira o verso antes de aplicar.
+
+Para testar o fluxo integrado, execute `python gui_preview_test.py`.
+
+## Cortes e mesas por filamento
 
 1. Em **Corte**, posicione a peça e clique em **Separar cores visíveis** para dividir automaticamente. Para definir uma profundidade em milímetros, use **Região por cor** e clique na peça, ou desenhe os limites com uma das ferramentas manuais.
 2. Gire com o botão direito, desloque com o botão central e use a roda para aproximar. O plano acompanha o primeiro clique do desenho, inclusive ao traçar o segundo limite. Use **Limpar** para redefinir a direção. Em **Região por cor**, um novo clique substitui a seleção pela nova vista.
