@@ -22,3 +22,7 @@ Delegue separadamente a revisão de fluxos, a iconografia e a acessibilidade. As
 ## Integração
 
 Consulte TESTES.md. Documente falhas abertas e verificações pendentes. Se uma capacidade de delegação faltar, registre a limitação e faça revisão em etapa separada. Preserve a versão desktop offline. Antes de ligar Rust ou WebAssembly ao editor, compare resultados, consumo e tempo com a implementação atual.
+
+## Entrega para testes
+
+A cada atualização da ferramenta, gere e entregue ao Robson o ZIP portátil completo para Windows x64, com Iniciar.cmd, runtime, bibliotecas, recursos e licenças. Inclua o link direto na resposta, confira a integridade do pacote e informe quais plataformas foram testadas. Verifique a versão exibida na abertura, na janela e no LEIA-ME. Preserve o funcionamento offline.
