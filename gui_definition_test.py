@@ -1,8 +1,6 @@
 """Check identical physical strokes at two zoom levels, with isolated settings."""
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import numpy as np
-from PySide6.QtCore import QSettings
 from main import QApplication, Window, STYLE
 from tests import box
 import native_masks
@@ -11,24 +9,17 @@ import native_masks
 def check():
     app = QApplication([])
     app.setStyleSheet(STYLE)
-    with TemporaryDirectory() as folder, patch.object(native_masks, "surface", None):
-        prefs = QSettings(folder + "/test.ini", QSettings.IniFormat)
-        with patch("main.QSettings", return_value=prefs):
-            w = Window()
+    with patch.object(native_masks, "surface", None):
+        w = Window()
         w.resize(1366, 768)
         w.show()
         app.processEvents()
         v = w.v
         w.choose(0)
-        assert w.quality.isVisible() and v.detail_mm == .10
-        w.quality.setCurrentIndex(2)
-        assert v.detail_mm == .05 and prefs.value("paint/detail") == .05
-        w.smooth.setChecked(False)
-        assert not w.quality.isVisible() and not v.adaptive
-        w.smooth.setChecked(True)
+        assert v.adaptive and not hasattr(w, "quality")
         w.choose(2)
         w.space.setCurrentIndex(1)
-        assert not w.quality.isVisible() and v.anchored
+        assert v.anchored and not v.adaptive
         w.space.setCurrentIndex(0)
         for tool in (0, 1, 2, 3, 4, 5):
             outputs = []

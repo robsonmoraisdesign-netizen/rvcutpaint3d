@@ -699,6 +699,15 @@ def conform(m, basis, paths, closed=True):
     return _inherit(m, p, np.vstack((m.f[keep], new)), keep, children)
 
 
+def canvas_step(path, radius=None):
+    """Physical sampling from stroke width or drawing bounds, never from zoom."""
+    extent = np.ptp(path, axis=0)
+    feature = 2 * radius if radius is not None else float(extent.min())
+    # Leave room for boundary alignment on large perimeters.
+    length = np.linalg.norm(np.diff(path, axis=0), axis=1).sum()
+    return max(float(np.clip(feature / 50, .008, .08)), length / 4000)
+
+
 def brush_paths(points, radius, pixel):
     """Union of round sweeps. Keep holes when a stroke loops back on itself."""
     import manifold3d as md
@@ -708,7 +717,7 @@ def brush_paths(points, radius, pixel):
             or not np.isfinite(p).all() or not 0 < radius < 1e6 or not pixel > 0):
         raise ValueError("Traço de pincel inválido ou longo demais.")
     # The caller supplies a physical sampling scale in millimetres.
-    tol = min(pixel * .22, radius * .004)
+    tol = min(pixel * .10, radius * .0005)
     half = int(np.clip(np.ceil(np.pi * np.sqrt(radius / (8 * tol))), 20, 256))
     # Use the same polygon for every dab. Adjacent endpoints coincide exactly,
     # even when the mouse reverses direction or crosses a previous segment.

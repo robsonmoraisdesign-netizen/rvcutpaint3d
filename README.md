@@ -1,14 +1,14 @@
-# RV PaintCut 3D 0.12
+# RV PaintCut 3D 0.13
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
-## Definição de pintura na 0.12
+## Pintura direta na superfície
 
-No painel de desenho, ative **Refinar bordas**. Escolha **Rápida** (0,25 mm), **Normal** (0,10 mm), **Fina** (0,05 mm) ou **Muito fina** (0,02 mm). A preferência é local e vale para os próximos desenhos projetados. Não altera retroativamente as máscaras salvas. A meta orienta a amostragem das curvas e o refinamento local. O limite de faces e a precisão numérica podem impedir que a meta seja atingida. Em Caneta e Bézier com Snap 3D, o contorno ainda segue a malha.
+Escolha a cor e o diâmetro do pincel. A prévia acompanha a silhueta visível, inclusive os furos. Solte para aplicar. O programa calcula as bordas automaticamente a partir do traço. A visualização suaviza a iluminação das superfícies curvas e preserva quinas a partir de 35 graus. A suavização de iluminação só afeta a tela.
 
-O núcleo Rust continua sendo a primeira opção para recortar o traçado. Na alternativa sem Rust, os triângulos são subdivididos perto do contorno e as interseções são compartilhadas entre faces vizinhas. A subdivisão modifica a triangulação de trabalho e pode ser desfeita junto com a pintura.
+O recorte dos contornos projetados usa o núcleo Rust quando disponível. A alternativa subdivide a região do traço e compartilha as interseções entre triângulos adjacentes. Ctrl+Z desfaz a pintura e a subdivisão juntas. O resultado aplicado ainda depende da triangulação de trabalho. Malhas com 2 milhões de faces ou mais exigem o núcleo Rust para esse refinamento. Caneta e Bézier com Snap 3D seguem as arestas da peça.
 
-Testes adicionais com `python -m unittest test_definition` e `python gui_definition_test.py`.
+Testes adicionais com `python -m unittest test_definition`, `python gui_definition_test.py` e `python gui_canvas_test.py`.
 
 ## Prévia integrada na 0.11
 
