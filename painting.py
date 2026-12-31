@@ -162,12 +162,28 @@ def _stroke_numpy(points, poly, r):
     return result
 
 
-def cubic(a, b, curved=True):
+def curve_steps(controls, tolerance, minimum=1):
+    """Bound chord error with max |B''| / (8 n²) per cubic segment."""
+    anchors, incoming, outgoing = np.asarray(controls).transpose(1, 0, 2)
+    ends = np.roll(anchors, -1, axis=0)
+    handles = np.roll(incoming, -1, axis=0)
+    if np.array_equal(anchors, outgoing) and np.array_equal(ends, handles):
+        return minimum
+    second = np.vstack((anchors - 2 * outgoing + handles, outgoing - 2 * handles + ends))
+    n = np.sqrt(.75 * np.linalg.norm(second, axis=1).max() / tolerance)
+    return int(np.clip(np.ceil(n), minimum, 256))
+
+
+def cubic(a, b, curved=True, tolerance=None):
     u, h = a[:2]
     v, k = b[:2]
     if not curved or not (h.any() or k.any()):
         return np.array([u, v])
-    t = np.linspace(0, 1, 41)[:, None]
+    steps = 40
+    if tolerance is not None:
+        controls = np.array([[u, u, u + h], [v, v - k, v]])
+        steps = curve_steps(controls, tolerance, 40)
+    t = np.linspace(0, 1, steps + 1)[:, None]
     return (
         (1 - t) ** 3 * u
         + 3 * (1 - t) ** 2 * t * (u + h)
@@ -335,14 +351,69 @@ class Surface:
 
 def local_refine(m, basis, paths, tolerance, budget=220000):
     """Conforming edge splits near projected contours. Keep the original for undo."""
-    samples = []
-    for path in paths:
-        for p, q in zip(path, np.roll(path, -1, axis=0)):
-            n = min(4096, max(1, int(np.ceil(np.linalg.norm(p - q) / tolerance))))
-            samples.append(np.linspace(p, q, n, endpoint=False))
-    if not samples:
+    paths = [np.asarray(path, float) for path in paths if len(path)]
+    if not paths:
         return m
-    return _refine_near(m, basis, cKDTree(np.vstack(samples)), tolerance, budget)
+    points = np.vstack(paths)
+    delta = np.vstack([np.roll(path, -1, axis=0) - path for path in paths])
+    lengths = np.linalg.norm(delta, axis=1)
+    if len(points) > 150000:
+        raise ValueError("Contorno muito longo. Divida o desenho em partes.")
+    step = max(tolerance, lengths.sum() / max(1, 150000 - len(points)))
+    counts = np.maximum(1, np.ceil(lengths / step).astype(int))
+    i = np.repeat(np.arange(len(points)), counts)
+    t = (np.arange(len(i)) - (counts.cumsum() - counts)[i]) / counts[i]
+    samples = points[i] + t[:, None] * delta[i]
+    return _refine_near(m, basis, cKDTree(samples), tolerance, budget,
+                        padding=.55 * (lengths / counts).max(), rounds=16)
+
+
+def align_boundary(m, basis, mask, budget=120000):
+    """Split mixed triangles along shared boundary crossings after local refinement."""
+    uv = (m.p.astype(float) - m.center) @ basis[:, :2]
+    inside = mask(uv)
+    flags = inside[m.f]
+    mixed = flags.any(1) & ~flags.all(1)
+    parents = np.flatnonzero(mixed)
+    if not len(parents) or 2 * len(parents) > budget:
+        return m
+    # Rotate each triangle to put its lone inside (or outside) vertex first.
+    flags = flags[mixed]
+    turn = (flags == (flags.sum(1) == 1)[:, None]).argmax(1)
+    a, b, c = m.f[parents[:, None], (turn[:, None] + np.arange(3)) % 3].T
+    u, v = np.tile(a, 2), np.r_[b, c]
+    keys = (np.minimum(u, v).astype("int64") << 32) | np.maximum(u, v)
+    keys, index = np.unique(keys, return_inverse=True)
+    u, v = keys >> 32, keys & 0xffffffff
+    lo = np.zeros(len(keys))
+    hi = np.ones(len(keys))
+    start, delta = uv[u], uv[v] - uv[u]
+    for _ in range(11):
+        t = (lo + hi) * .5
+        same = mask(start + t[:, None] * delta) == inside[u]
+        lo[same], hi[~same] = t[same], t[~same]
+    # Reuse endpoints near a vertex instead of creating float32 slivers.
+    insert = (lo > .002) & (hi < .998)
+    crossings = np.where(lo <= .002, u, v)
+    crossings[insert] = len(m.p) + np.arange(insert.sum())
+    t = ((lo + hi) * .5)[insert, None]
+    xyz = (1 - t) * m.p[u[insert]] + t * m.p[v[insert]]
+    points = np.vstack((m.p, xyz.astype(m.p.dtype)))
+    x, y = crossings[index].reshape(2, -1)
+    # If x coincides with a, the diagonal x-c lies on the original edge.
+    # Connect b-y instead so both incident triangles use the new vertex y.
+    d = np.where(x == a, y, c)
+    e = np.where(x == a, b, x)
+    faces = np.vstack([np.column_stack(tri) for tri in
+                       ((a, x, y), (x, b, d), (e, c, y))]).astype("i")
+    valid = (faces != np.roll(faces, 1, axis=1)).all(1)
+    faces, children = faces[valid], np.tile(parents, 3)[valid]
+    def normals(p, f):
+        i, j, k = p[f].astype(float).transpose(1, 0, 2)
+        return np.cross(j - i, k - i)
+    if not ((normals(points, faces) * normals(m.p, m.f[children])).sum(1) > 0).all():
+        return m
+    return _inherit(m, points, np.vstack((m.f[~mixed], faces)), ~mixed, children)
 
 
 def refine_stroke(m, basis, ps, radius, tolerance, budget=160000):
@@ -380,7 +451,7 @@ def refine_stroke(m, basis, ps, radius, tolerance, budget=160000):
         samples = np.vstack((ps[i] + t[:, None] * delta[i], ps[-1]))
         padding = 0.5 * (lengths / counts).max()
     return _refine_near(
-        m, basis, cKDTree(samples), tolerance, budget, radius, padding, rounds=12
+        m, basis, cKDTree(samples), tolerance, budget, radius, padding, rounds=16
     )
 
 
@@ -628,6 +699,15 @@ def conform(m, basis, paths, closed=True):
     return _inherit(m, p, np.vstack((m.f[keep], new)), keep, children)
 
 
+def canvas_step(path, radius=None):
+    """Physical sampling from stroke width or drawing bounds, never from zoom."""
+    extent = np.ptp(path, axis=0)
+    feature = 2 * radius if radius is not None else float(extent.min())
+    # Leave room for boundary alignment on large perimeters.
+    length = np.linalg.norm(np.diff(path, axis=0), axis=1).sum()
+    return max(float(np.clip(feature / 50, .008, .08)), length / 4000)
+
+
 def brush_paths(points, radius, pixel):
     """Union of round sweeps. Keep holes when a stroke loops back on itself."""
     import manifold3d as md
@@ -636,9 +716,9 @@ def brush_paths(points, radius, pixel):
     if (p.ndim != 2 or p.shape[1] != 2 or not 0 < len(p) <= 30000
             or not np.isfinite(p).all() or not 0 < radius < 1e6 or not pixel > 0):
         raise ValueError("Traço de pincel inválido ou longo demais.")
-    # Keep the arc error below a fraction of a pixel at normal zoom.
-    tol = min(pixel * .22, radius * .004)
-    half = int(np.clip(np.ceil(np.pi * np.sqrt(radius / (8 * tol))), 20, 64))
+    # The caller supplies a physical sampling scale in millimetres.
+    tol = min(pixel * .10, radius * .0005)
+    half = int(np.clip(np.ceil(np.pi * np.sqrt(radius / (8 * tol))), 20, 256))
     # Use the same polygon for every dab. Adjacent endpoints coincide exactly,
     # even when the mouse reverses direction or crosses a previous segment.
     angles = np.arange(2 * half) * np.pi / half

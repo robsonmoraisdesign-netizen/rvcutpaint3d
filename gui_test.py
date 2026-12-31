@@ -70,7 +70,6 @@ w.back()
 w.load(demo(), "Teste")
 w.choose(1)
 w.distance.setValue(12)
-w.smooth.setChecked(False)
 
 
 def click(dx, dy):

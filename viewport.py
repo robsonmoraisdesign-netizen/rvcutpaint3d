@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QPointF, Signal
 from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor
 from PySide6.QtWidgets import QWidget
 import vtkmodules.vtkRenderingOpenGL2  # noqa: F401 - registra o backend OpenGL do VTK
+from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
 from vtkmodules.vtkRenderingCore import (
     vtkRenderer,
     vtkRenderWindow,
@@ -23,7 +24,7 @@ from painting import (
     stroke_test, brush_paths, inside_paths,
     join_band,
     cubic,
-    local_refine,
+    local_refine, align_boundary, curve_steps, canvas_step,
     conform,
     refine_stroke,
 )
@@ -64,12 +65,16 @@ class View(QWidget):
         self.w = vtkRenderWindow()
         self.w.SetOffScreenRendering(1)
         self.w.SetMultiSamples(0)
+        self.r.UseFXAAOn()
+        self.coverage = None
+        self.coverage_image = None
         self.w.AddRenderer(self.r)
         self.mapper = vtkPolyDataMapper()
         self.mapper.SetScalarModeToUseCellData()
         self.mapper.SetColorModeToDirectScalars()
         self.actor = vtkActor()
         self.actor.SetMapper(self.mapper)
+        self.actor.GetProperty().SetInterpolationToPhong()
         self.r.AddActor(self.actor)
         self.actor.GetProperty().SetAmbient(0.27)
         self.actor.GetProperty().SetDiffuse(0.78)
@@ -104,6 +109,8 @@ class View(QWidget):
         self.plane = None
         self.pending = []
         self.adaptive = True
+        self.detail_mm = 0.025
+        self.used_fallback = False
         self.prepared = None
         self.surface = None
         self.review = None
@@ -118,7 +125,17 @@ class View(QWidget):
         if picker is not None and getattr(self, "picker", None) is picker:
             picker.m = m
         else:
-            self.poly = polydata(m)
+            # Lighting only. Split normals at hard corners on a display copy.
+            # Retain cell order so masks, picking and exports stay on m.
+            normals = vtkPolyDataNormals()
+            normals.SetInputData(polydata(m))
+            normals.SetFeatureAngle(35)
+            normals.SplittingOn()
+            normals.ConsistencyOff()
+            normals.ComputePointNormalsOn()
+            normals.ComputeCellNormalsOff()
+            normals.Update()
+            self.poly = normals.GetOutput()
             self.mapper.SetInputData(self.poly)
             self.surface = None
         self.picker = picker or Picker(m)
@@ -193,6 +210,7 @@ class View(QWidget):
         self.r.SetBackground(0.085, 0.105, 0.145)
         self.r.SetBackground2(0.20, 0.24, 0.31)
         self.w.Render()
+        self.coverage = self.coverage_image = None
         f = vtkWindowToImageFilter()
         f.SetInput(self.w)
         f.ReadFrontBufferOff()
@@ -204,6 +222,45 @@ class View(QWidget):
             .copy()
         )
         return QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+
+    def surface_coverage(self):
+        """Cache the depth silhouette once per render, not once per mouse event."""
+        if self.coverage_image is None:
+            z = vtkWindowToImageFilter()
+            z.SetInput(self.w)
+            z.SetInputBufferTypeToZBuffer()
+            z.ReadFrontBufferOff()
+            z.ShouldRerenderOff()
+            z.Update()
+            w, h = self.w.GetSize()
+            depth = vtk_to_numpy(z.GetOutput().GetPointData().GetScalars()).reshape(h, w)
+            self.coverage = np.ascontiguousarray((depth[::-1] < 1).astype("uint8") * 255)
+            self.coverage_image = QImage(self.coverage.data, w, h, w, QImage.Format_Alpha8)
+        return self.coverage_image
+
+    def paint_on_surface(self, painter, line):
+        # Composite the full round stroke once. Repeated passes do not darken
+        # it and paint never spills over the background or through open holes.
+        coverage = self.surface_coverage()
+        bounds = coverage.rect()
+        x, y = np.floor(line.min(0) - self.brush / 2 - 2).astype(int)
+        x1, y1 = np.ceil(line.max(0) + self.brush / 2 + 2).astype(int)
+        bounds.setCoords(max(0, int(x)), max(0, int(y)),
+                         min(self.width()-1, int(x1)), min(self.height()-1, int(y1)))
+        if bounds.isEmpty():
+            return
+        ink = QImage(bounds.size(), QImage.Format_ARGB32_Premultiplied)
+        ink.fill(Qt.transparent)
+        pen = QPainter(ink)
+        try:
+            pen.setRenderHint(QPainter.Antialiasing)
+            pen.translate(-bounds.topLeft())
+            self.outline(pen, line, self.feedback, False, self.brush)
+            pen.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            pen.drawImage(bounds, coverage, bounds)
+        finally:
+            pen.end()
+        painter.drawImage(bounds.topLeft(), ink)
 
     def render(self):
         if self.m is None:
@@ -250,6 +307,7 @@ class View(QWidget):
 
     def reset(self):
         self.ink = None
+        self.used_fallback = False
         self.end_review()
         self.nodes = []
         self.drag = None
@@ -334,7 +392,7 @@ class View(QWidget):
             if not len(controls):
                 return np.array([nodes[0][0]])
             return direct.sample(
-                controls, True, 48 if np.any(controls[:, 0] != controls[:, 1]) else 1
+                controls, True, curve_steps(controls, self.detail_mm / 8, 48) if np.any(controls[:, 0] != controls[:, 1]) else 1
             )
         if self.tool != 2:
             return np.array([n[0] for n in nodes] + ([nodes[0][0]] if closed else []))
@@ -342,7 +400,7 @@ class View(QWidget):
             return np.array([nodes[0][0]])
         return np.vstack(
             [
-                cubic(a, b)
+                cubic(a, b, tolerance=self.detail_mm / 8)
                 for a, b in zip(nodes, nodes[1:] + (nodes[:1] if closed else []))
             ]
         )
@@ -454,13 +512,11 @@ class View(QWidget):
                     except ValueError:
                         pass
                 line = self.project(self.to_world(pts))
-                self.outline(
-                    painter,
-                    line,
-                    self.feedback if self.tool == 0 else QColor("#6af8db"),
-                    self.closed() and not self.anchored,
-                    self.brush if self.tool == 0 else 2,
-                )
+                if self.tool == 0 and self.cut < 0 and self.img is not None:
+                    self.paint_on_surface(painter, line)
+                else:
+                    self.outline(painter, line, QColor("#6af8db"),
+                                 self.closed() and not self.anchored and not self.blank)
                 if self.tool in (1, 2):
                     for i, (a, d, _) in enumerate(self.nodes):
                         painter.setPen(QPen(QColor("#ffbf76"), 1))
@@ -509,6 +565,7 @@ class View(QWidget):
         if self.tool in (4, 5) and len(self.nodes) < 2:
             return self.reset()
         try:
+            self.used_fallback = False
             ps = self.points(self.nodes, closed)
             if self.tool in (4, 5) and len(ps) < 4:
                 self.reset()
@@ -574,7 +631,7 @@ class View(QWidget):
                 if self.multi == 1:
                     ps = join_band(np.asarray(self.pending), ps)
                 if self.tool == 0:
-                    radius = self.brush * self.factor() / 2
+                    radius = self.brush_mm / 2
                     mask = lambda uv: stroke_test(uv, ps, radius)
                 elif self.multi == 2:
                     first = np.asarray(self.pending)
@@ -582,42 +639,38 @@ class View(QWidget):
                 else:
                     mask = lambda uv: polygon_test(uv, ps)
                 picker = self.picker
-                if self.tool == 0 and self.adaptive:
-                    self.ink = brush_paths(ps, radius, self.factor())
-                    mask = lambda uv: inside_paths(uv, self.ink)
-                    if native_masks.surface is not None:
-                        # A near-tangent intersection can round onto a float32
-                        # vertex. Retry with a subpixel change to the radius,
-                        # using exactly that contour for both mesh and vector.
-                        epsilon = min(self.factor() * .035, radius * .001)
-                        for delta in (0, epsilon, -epsilon):
-                            if delta:
-                                self.ink = brush_paths(ps, radius + delta, self.factor())
-                            try:
-                                refined = conform(self.m, self.plane, self.ink)
-                                break
-                            except ValueError:
-                                if delta < 0:
-                                    raise
+                if self.adaptive:
+                    step = canvas_step(ps, radius if self.tool == 0 else None)
+                    if self.tool == 0:
+                        self.ink = brush_paths(ps, radius, self.detail_mm)
+                        paths = self.ink
+                        mask = lambda uv: inside_paths(uv, self.ink)
                     else:
-                        refined = refine_stroke(
-                            self.m, self.plane, ps, radius,
-                            max(self.factor(), self.m.size / 6000),
-                        )
-                    if refined is not self.m:
-                        self.prepared = refined
-                        picker = Picker(refined)
-                elif self.adaptive and (native_masks.surface is not None or len(self.m.f) < 2000000):
-                    paths = [ps, first] if self.multi == 2 else [ps]
+                        paths = [ps, first] if self.multi == 2 else [ps]
+                    refined = None
+                    fallback = False
                     if native_masks.surface is not None:
-                        refined = conform(self.m, self.plane, paths)
-                    else:
-                        refined = local_refine(
-                            self.m,
-                            self.plane,
-                            paths,
-                            max(1.5 * self.factor(), self.m.size / 6000),
-                        )
+                        try:
+                            refined = conform(self.m, self.plane, paths)
+                        except ValueError:
+                            # Keep the original radius and vector on numerical
+                            # failure. Never refine an unbounded large mesh.
+                            if len(self.m.f) >= 2000000:
+                                raise
+                            fallback = True
+                    if refined is None:
+                        if len(self.m.f) >= 2000000:
+                            raise ValueError("Malha grande demais para subdivisão local.")
+                        if self.tool == 0:
+                            refined = refine_stroke(
+                                self.m, self.plane, ps, radius, step
+                            )
+                        else:
+                            refined = local_refine(
+                                self.m, self.plane, paths, step
+                            )
+                        refined = align_boundary(refined, self.plane, mask)
+                    self.used_fallback = fallback
                     if refined is not self.m:
                         self.prepared = refined
                         picker = Picker(refined)

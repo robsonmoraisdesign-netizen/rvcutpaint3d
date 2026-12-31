@@ -1,8 +1,24 @@
-# RV PaintCut 3D 0.10
+# RV PaintCut 3D 0.13
 
 Editor desktop experimental de máscaras e cortes para impressão 3D. A interface usa Python 3.12 e Qt. VTK, NumPy, SciPy e Manifold executam as operações principais em código compilado. Os modelos ficam no computador.
 
-## Cortes e mesas por filamento na 0.10
+## Pintura direta na superfície
+
+Escolha a cor e o diâmetro do pincel. A prévia acompanha a silhueta visível, inclusive os furos. Solte para aplicar. O programa calcula as bordas automaticamente a partir do traço. A visualização suaviza a iluminação das superfícies curvas e preserva quinas a partir de 35 graus. A suavização de iluminação só afeta a tela.
+
+O recorte dos contornos projetados usa o núcleo Rust quando disponível. A alternativa subdivide a região do traço e compartilha as interseções entre triângulos adjacentes. Ctrl+Z desfaz a pintura e a subdivisão juntas. O resultado aplicado ainda depende da triangulação de trabalho. Malhas com 2 milhões de faces ou mais exigem o núcleo Rust para esse refinamento. Caneta e Bézier com Snap 3D seguem as arestas da peça.
+
+Testes adicionais com `python -m unittest test_definition`, `python gui_definition_test.py` e `python gui_canvas_test.py`.
+
+## Prévia integrada na 0.11
+
+Na lateral de Pintura, escolha **Cortar região pintada**. Clique na região, ajuste a profundidade e use **Pré-visualizar corte**. A prévia ocupa a área central da janela. Clique em uma peça para destacá-la e localizar seu filamento na lateral. Clique no fundo para ver o conjunto.
+
+**Esc** ou **Voltar sem aplicar** preserva o desenho e as mesas anteriores. **Exportar STL (.zip)** mantém a prévia aberta. Para atualizar as mesas, use **Aplicar ao projeto**. A separação continua baseada na projeção da vista. Confira o verso antes de aplicar.
+
+Para testar o fluxo integrado, execute `python gui_preview_test.py`.
+
+## Cortes e mesas por filamento
 
 1. Em **Corte**, posicione a peça e clique em **Separar cores visíveis** para dividir automaticamente. Para definir uma profundidade em milímetros, use **Região por cor** e clique na peça, ou desenhe os limites com uma das ferramentas manuais.
 2. Gire com o botão direito, desloque com o botão central e use a roda para aproximar. O plano acompanha o primeiro clique do desenho, inclusive ao traçar o segundo limite. Use **Limpar** para redefinir a direção. Em **Região por cor**, um novo clique substitui a seleção pela nova vista.
@@ -14,14 +30,14 @@ Na separação automática, sólidos independentes de uma só cor mantêm sua fo
 
 ## Pincel e corte na 0.9
 
-- Pinte com **Refinar bordas** ligado. Um clique cria um disco. O arraste une os trechos com pontas redondas e preserva furos. Quando a borda atinge a peça inteira ao longo do traço, a ferramenta guarda o contorno projetado para editar em **Selecionar**. O recorte usa a biblioteca Rust 0.8 já incluída. Traços antigos continuam como foram salvos.
+- Um clique cria um disco. O arraste une os trechos com pontas redondas e preserva furos. Quando a borda atinge a peça inteira ao longo do traço, a ferramenta guarda o contorno projetado para editar em **Selecionar**. O recorte usa a biblioteca Rust 0.8 já incluída. Traços antigos continuam como foram salvos.
 - A área de desenho mantém a escala entre pressionar e soltar. Em um modelo de uma cor, o editor procura uma cor contrastante na paleta.
 - Em **Corte**, escolha **Região por cor**, **Contorno fechado ou anel**, **Faixa entre duas linhas** ou **Duas extremidades**. Use as ferramentas do próprio painel. A área verde indica a projeção. Clique em **Pré-visualizar corte** para verificar o volume real antes de exportar. Em uma peça monocromática, ao clicar na cor com profundidade zero, o programa sugere metade da espessura total da vista. Ajuste o valor se necessário.
 - A referência para a continuidade do gesto foi o [controle de espaçamento no Blender](https://github.com/blender/blender/blob/main/source/blender/editors/sculpt_paint/paint_stroke.cc). O [Bambu Studio](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/TriangleSelector.cpp) e o [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/main/src/libslic3r/TriangleSelector.cpp) testam interseções com cápsulas. Aqui a união de cápsulas é feita na projeção e recortada na superfície.
 
 ## Superfície e prévia
 
-- **Plano** com **Refinar bordas** ligado usa o núcleo Rust 0.8 para inserir a polilinha do desenho na superfície. As arestas atingidas recebem pontos compartilhados. Os triângulos recortados herdam grupos e cores antes de receber o novo preenchimento. O arquivo original permanece intacto. A triangulação de trabalho muda e é salva no RVP e no 3MF. Ctrl+Z desfaz a edição.
+- **Plano** usa o núcleo Rust 0.8 para inserir a polilinha do desenho na superfície. As arestas atingidas recebem pontos compartilhados. Os triângulos recortados herdam grupos e cores antes de receber o novo preenchimento. O arquivo original permanece intacto. A triangulação de trabalho muda e é salva no RVP e no 3MF. Ctrl+Z desfaz a edição.
 - Em **Corte**, o modo inicial aceita formas fechadas, caneta, Bézier e laço. **Região por cor** projeta o conjunto conectado da cor clicada voltado para a câmera. Escolha a direção antes de clicar e gire para conferir. A projeção pode incluir partes ocultas da mesma região e atingir outros volumes alinhados. Use **Limpar** para redefinir o plano. Até 250 mil faces frontais por região.
 - **Profundidade** igual a zero atravessa o modelo. Um valor em milímetros define o fundo plano a partir do ponto mais frontal da região por cor ou do modelo para cortes desenhados. A extração é pela direção da câmera e pode atravessar paredes finas.
 - **Pré-visualizar corte** mostra os sólidos reais. Gire com o botão direito, escolha uma peça pelo nome e volume, alterne a transparência ou pressione Esc para ajustar o desenho. **Exportar peças (.zip)** salva STL alinhados. O RVP guarda apenas os cortes aplicados.

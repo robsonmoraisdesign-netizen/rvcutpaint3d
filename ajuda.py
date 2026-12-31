@@ -33,7 +33,7 @@ _PAGES = (
             ),
             (
                 "3. Use o pincel",
-                "Ajuste Diâmetro em milímetros. Pressione sobre a peça, arraste e solte para aplicar a cor. Gire a peça para conferir as bordas. Use Ctrl + Z para desfazer a pincelada.",
+                "Ajuste o diâmetro em milímetros. A prévia acompanha a silhueta da peça e as bordas são calculadas automaticamente. Pressione sobre a peça, arraste e solte para aplicar a cor. Gire a peça para conferir as bordas. Use Ctrl + Z para desfazer a pincelada.",
             ),
             (
                 "Laço livre, Caneta e Bézier",

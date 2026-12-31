@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QScrollArea,
     QTabWidget,
+    QStackedLayout,
 )
 from core import Model, Layer, Mark, split, region_paths
 from cut_preview import CutPreview, PreviewView
@@ -143,7 +144,7 @@ class CutDepth(QDoubleSpinBox):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RV PaintCut 3D   •   0.10")
+        self.setWindowTitle("RV PaintCut 3D   •   0.13")
         area = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1420, area.width() - 24), min(896, area.height() - 64))
         self.setWindowIcon(app_icon())
@@ -156,7 +157,11 @@ class Window(QMainWindow):
         self.setCentralWidget(center)
         outer = QVBoxLayout(center)
         outer.setContentsMargins(14, 10, 14, 8)
-        top = row(outer)
+        header = QWidget()
+        outer.addWidget(header)
+        top = QHBoxLayout(header)
+        top.setContentsMargins(0, 0, 0, 0)
+        self.header = header
         logo = QLabel()
         logo.setAccessibleName("RV PaintCut 3D")
         logo.setPixmap(render_svg("logo.svg", 440, 84))
@@ -175,7 +180,13 @@ class Window(QMainWindow):
         button(top, "Abrir", self.open)
         button(top, "Salvar projeto", self.save)
         self.export_btn = button(top, "Exportar 3MF", self.export, "primary")
-        main = row(outer)
+        self.preview = None
+        self.workspace = QStackedLayout()
+        outer.addLayout(self.workspace, 1)
+        self.editor = QWidget()
+        self.workspace.addWidget(self.editor)
+        main = QHBoxLayout(self.editor)
+        main.setContentsMargins(0, 0, 0, 0)
         left = QWidget()
         sidebar = QScrollArea()
         sidebar.setFixedWidth(58)
@@ -356,6 +367,9 @@ class Window(QMainWindow):
         self.colors_panel.edited.connect(self.edit_color)
         self.colors_panel.add_color.connect(self.new_color)
         p.addWidget(self.colors_panel)
+        region = button(p, "Cortar região pintada", self.start_region_cut)
+        region.setIcon(tool_icon("separate"))
+        region.setToolTip("Mantenha a vista e clique na região que deseja separar.")
         self.tabs = QTabWidget()
         p.addWidget(self.tabs, 1)
         self.tree = Outliner()
@@ -385,13 +399,6 @@ class Window(QMainWindow):
         self.op = combo(
             p, ["Somar à máscara", "Subtrair da máscara", "Alternar interior"]
         )
-        self.smooth = QCheckBox("Refinar bordas")
-        self.smooth.setToolTip(
-            "Subdivide a malha perto da borda desenhada. Ctrl+Z também desfaz a subdivisão."
-        )
-        self.smooth.setChecked(True)
-        self.smooth.toggled.connect(self.settings)
-        controls.addWidget(self.smooth)
         self.through = QCheckBox("Atravessar o modelo")
         controls.addWidget(self.through)
         self.through.toggled.connect(self.settings)
@@ -505,6 +512,7 @@ class Window(QMainWindow):
         self.v.clicked.connect(self.fill)
         self.v.selected.connect(self.mark)
         self.diameter.valueChanged.connect(lambda n: setattr(self.v, "brush_mm", n))
+        self.editor_keys = []
         for key, fn in [
             ("F1", lambda: show_help(self)),
             ("Delete", self.v.remove_node),
@@ -517,7 +525,7 @@ class Window(QMainWindow):
             ("Enter", self.v.finish),
             ("Backspace", self.v.undo_point),
         ]:
-            QShortcut(QKeySequence(key), self, activated=fn)
+            self.editor_keys.append(QShortcut(QKeySequence(key), self, activated=fn))
         self.load(demo(), "Vaso de demonstração")
 
     def load(self, m, name):
@@ -611,11 +619,9 @@ class Window(QMainWindow):
         self.distance_label.setVisible(plane)
         self.contours.setEnabled(not locked)
         self.contours.setVisible(drawing and v.tool != 0)
-        refine = drawing and not v.anchored and (native_masks.surface is not None or len(self.m.f) < 2000000)
-        self.smooth.setVisible(refine)
         self.through.setVisible(plane)
         v.through = plane and self.through.isChecked()
-        v.adaptive = refine and self.smooth.isChecked()
+        v.adaptive = drawing and not v.anchored
         self.reverse.setVisible(drawing)
         self.reverse.setEnabled(drawing)
         self.size_label.setVisible(v.tool in (0, 6))
@@ -762,6 +768,13 @@ class Window(QMainWindow):
         self.show_curves()
         self.v.update()
 
+    def start_region_cut(self):
+        with QSignalBlocker(self.kind):
+            self.kind.setCurrentIndex(3)
+        self.mode(True)
+        if self.v.cut == 3:
+            self.note("Clique na região pintada e ajuste a profundidade do corte.")
+
     def set_cut_mode(self, index):
         self.cut_modes[index].setChecked(self.v.cut == index)
         self.kind.setCurrentIndex(index)
@@ -906,29 +919,64 @@ class Window(QMainWindow):
             self.npaths.setText(str(error))
 
     def preview_parts(self, parts, slots):
-        self.preview_slots = slots
+        if self.preview is not None:
+            return
+        if not parts:
+            self.note("Nenhuma peça para visualizar.")
+            return
+        preview = CutPreview(self, parts, slots)
+        self.preview = preview
+        for shortcut in self.editor_keys:
+            shortcut.setEnabled(False)
+        self.header.setEnabled(False)
+        self.workspace.addWidget(preview)
+        self.workspace.setCurrentWidget(preview)
+        preview.view.setFocus()
+        self.note("Clique em uma peça para destacá-la. Esc volta sem aplicar.")
+
+    def leave_preview(self):
+        preview = self.preview
+        if preview is None:
+            return
+        self.preview = None
+        self.workspace.setCurrentWidget(self.editor)
+        self.workspace.removeWidget(preview)
+        preview.view.w.Finalize()
+        preview.deleteLater()
+        self.header.setEnabled(True)
+        for shortcut in self.editor_keys:
+            shortcut.setEnabled(True)
+        self.scene().setFocus()
+        self.note("De volta ao projeto.")
+
+    def commit_preview(self):
+        preview = self.preview
         try:
-            preview = CutPreview(self, parts)
-            if not preview.exec():
-                return
-            if not preview.export_only:
-                self.apply_parts(parts, preview.slots)
-                return
-            path = QFileDialog.getSaveFileName(
-                self, "Salvar peças", "RV-Corte.zip", "ZIP (*.zip)"
-            )[0]
-            if path:
-                write_parts(parts, path)
-                self.note(f"{len(parts)} peças exportadas.")
+            result = plates.pieces(preview.parts, preview.slots)
         except (ValueError, RuntimeError, OSError) as error:
             self.note(str(error))
-            self.npaths.setText(str(error))
+            return
+        self.leave_preview()
+        self.install_parts(result)
+
+    def export_preview(self):
+        path = QFileDialog.getSaveFileName(
+            self, "Salvar peças", "RV-Corte.zip", "ZIP (*.zip)"
+        )[0]
+        if path:
+            try:
+                write_parts(self.preview.parts, path)
+                self.note(f"{len(self.preview.parts)} peças exportadas. Prévia mantida.")
+            except (ValueError, RuntimeError, OSError) as error:
+                self.note(str(error))
 
     def scene(self):
         return self.v if self.result.isHidden() else self.result
 
     def apply_parts(self, parts, slots):
-        result = plates.pieces(parts, slots)
+        self.install_parts(plates.pieces(parts, slots))
+
+    def install_parts(self, result):
         self.checkpoint()
         self.m.parts = result
         self.v.clear()
@@ -1110,7 +1158,7 @@ class Window(QMainWindow):
         self.status.setText(
             f"{len(self.m.f):,} faces   •   "
             + " × ".join(f"{x:.2f}" for x in np.ptp(self.m.p, axis=0))
-            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.10"
+            + f" mm    •    Máscaras em {native_masks.backend()}    •    RV PaintCut 3D  0.13"
         )
 
     def detail(self):
@@ -1354,6 +1402,7 @@ class Window(QMainWindow):
         if not len(ids) and not self.blank.isChecked():
             return self.note("Nenhuma face atingida.")
         out = self.v.prepared or self.m
+        fallback = self.v.used_fallback
         op = (
             operation
             if operation is not None
@@ -1399,7 +1448,9 @@ class Window(QMainWindow):
         self.layer.visible = True
         self.refresh()
         self.note(
-            f"{self.layer.name} · {int(mask.sum())} faces · Selecione a geometria para editar os nós."
+            f"{self.layer.name} · {int(mask.sum())} faces · "
+            + ("Recorte vetorial indisponível. Usei subdivisão local."
+               if fallback else "Selecione a geometria para editar os nós.")
         )
 
     def fill(self, seed):
@@ -1488,11 +1539,13 @@ class Window(QMainWindow):
             self.note("3MF exportado. Confira os filamentos no fatiador.")
 
     def closeEvent(self, event):
-        if (self.dirty or self.drawing()) and not self.ask(
+        if (self.dirty or self.drawing() or self.preview is not None) and not self.ask(
             "Fechar e descartar alterações e contornos provisórios?"
         ):
             event.ignore()
         else:
+            if self.preview is not None:
+                self.leave_preview()
             self.result.w.Finalize()
             self.v.w.Finalize()
             event.accept()

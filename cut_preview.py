@@ -1,12 +1,11 @@
 """Inspect the split solids and assign a project filament to each piece."""
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QShortcut, QKeySequence, QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -23,29 +22,32 @@ from visual import button
 
 
 class PreviewView(View):
+    clicked_at = Signal(int, int)
+
     def mousePressEvent(self, event):
-        if event.button() != Qt.LeftButton:
-            super().mousePressEvent(event)
+        if event.button() == Qt.LeftButton:
+            self.clicked_at.emit(event.position().toPoint().x(), self.height() - 1 - event.position().toPoint().y())
+            return
+        super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         pass
 
 
-class CutPreview(QDialog):
-    def __init__(self, parent, parts):
+class CutPreview(QWidget):
+    def __init__(self, parent, parts, slots):
         from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
         super().__init__(parent)
-        self.setWindowTitle("Prévia do corte · RV PaintCut 3D")
-        self.resize(min(1000, parent.width()), min(640, parent.height()))
-        self.export_only = False
+        self.parts = parts
+        self.setAccessibleName("Prévia do corte")
         self.slots = {}
         self.colors = {}
         self.actors = []
         self.meshes = []
         self.names = list(parts)
         self.palette = parent.m.colors
-        initial = getattr(parent, "preview_slots", {})
+        initial = slots
         layout = QVBoxLayout(self)
         body = QHBoxLayout()
         layout.addLayout(body, 1)
@@ -54,11 +56,14 @@ class CutPreview(QDialog):
         self.choice = QComboBox()
         self.choice.setAccessibleName("Peça em destaque")
         self.choice.addItem(icon("assembly"), "Conjunto")
+        self.choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.choice.setMinimumContentsLength(12)
         scene.addWidget(self.choice)
         self.view = v = PreviewView()
         v.setAcceptDrops(False)
         v.setAccessibleName("Prévia tridimensional das peças")
         v.tool = 8
+        v.clicked_at.connect(self.pick_piece)
         scene.addWidget(v, 1)
         self.transparent = QCheckBox("Outras peças transparentes")
         self.transparent.setChecked(True)
@@ -85,7 +90,11 @@ class CutPreview(QDialog):
         scene.addWidget(hint)
 
         sidebar = QVBoxLayout()
-        body.addLayout(sidebar)
+        panel = QWidget()
+        panel.setFixedWidth(324)
+        panel.setLayout(sidebar)
+        body.addWidget(panel)
+        sidebar.addWidget(QLabel("CORTE  /  FILAMENTOS"))
         self.summary = QLabel()
         self.summary.setObjectName("step")
         sidebar.addWidget(self.summary)
@@ -135,7 +144,7 @@ class CutPreview(QDialog):
             assignments.addWidget(combo)
             combo.currentIndexChanged.connect(lambda _, i=i: self.recolor(i))
         assignments.addStretch()
-        scroll.setMinimumWidth(max(220, combo.sizeHint().width() + 38))
+        self.scroll = scroll
         v.m = parent.m
         v.yaw, v.pitch, v.mag = parent.v.yaw, parent.v.pitch, parent.v.mag
         v.pan = parent.v.pan.copy()
@@ -151,21 +160,24 @@ class CutPreview(QDialog):
         self.explode.valueChanged.connect(self.separate)
         self.choice.currentIndexChanged.connect(self.display)
         self.transparent.toggled.connect(self.display)
-        actions = QHBoxLayout()
-        layout.addLayout(actions)
-        back = button(actions, "Voltar ao desenho", self.reject)
-        back.setIcon(icon("back"))
-        back.setDefault(True)
-        back.setFocus()
-        actions.addStretch()
-        self.export_button = button(actions, "Exportar STL (.zip)", self.export)
+        self.apply_button = button(sidebar, "Aplicar ao projeto", parent.commit_preview, "primary")
+        self.apply_button.setIcon(icon("plates"))
+        self.export_button = button(sidebar, "Exportar STL (.zip)", parent.export_preview)
         self.export_button.setIcon(icon("export"))
         self.export_button.setToolTip("Salva as peças alinhadas sem criar mesas no projeto.")
-        self.export_button.setAutoDefault(False)
-        self.apply_button = button(actions, "Aplicar ao projeto", self.accept, "primary")
-        self.apply_button.setIcon(icon("plates"))
-        self.apply_button.setAutoDefault(False)
+        self.back = button(sidebar, "Voltar sem aplicar", parent.leave_preview)
+        self.back.setIcon(icon("back"))
+        self.escape = QShortcut(QKeySequence("Escape"), self, activated=self.back.click)
         self.recolor()
+
+    def pick_piece(self, x, y):
+        from vtkmodules.vtkRenderingCore import vtkCellPicker
+
+        picker = vtkCellPicker()
+        picker.SetTolerance(0.0005)
+        picker.Pick(x, y, 0, self.view.r)
+        actor = picker.GetActor()
+        self.choice.setCurrentIndex(self.actors.index(actor) + 1 if actor in self.actors else 0)
 
     def recolor(self, index=None):
         for i, name in enumerate(self.names):
@@ -198,16 +210,10 @@ class CutPreview(QDialog):
     def display(self, *_):
         current = self.choice.currentIndex()
         self.transparent.setEnabled(current != 0)
+        if current:
+            self.scroll.ensureWidgetVisible(self.colors[self.names[current - 1]])
         for i, actor in enumerate(self.actors, 1):
             other = current not in (0, i)
             actor.SetVisibility(not other or self.transparent.isChecked())
             actor.GetProperty().SetOpacity(0.18 if other else 1.0)
         self.view.render()
-
-    def export(self):
-        self.export_only = True
-        self.accept()
-
-    def done(self, result):
-        self.view.w.Finalize()
-        super().done(result)
